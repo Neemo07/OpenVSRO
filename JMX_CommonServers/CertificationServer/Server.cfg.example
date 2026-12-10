@@ -1,11 +1,12 @@
 // Example Server.cfg for the certification root module: copy it next to
-// CertificationServer.exe as Server.cfg and fill in your own values (the
-// "common" certification line is read by every module; each module's own
-// Certification line in its Server.cfg points at its certifier, see
-// docs/INSTALL.md). The database script is in db/SRO_CERTIFICATION.sql.
+// CertificationServer.exe as Server.cfg and fill in your own values (other
+// modules keep their own certification line pointing at their certifier
+// (GlobalManager 15880, cert server 32000), see docs/INSTALL.md). The
+// database script is in db/SRO_CERTIFICATION.sql.
 
 Certification
 {
+	certification "127.0.0.1", 32000
 	CertificationDBConfig "DRIVER={SQL Server};SERVER=.\SQLEXPRESS;DATABASE=SRO_CERTIFICATION;Trusted_Connection=Yes"
 	AccountDBConfig "DRIVER={SQL Server};SERVER=.\SQLEXPRESS;DATABASE=SRO_VT_ACCOUNT;Trusted_Connection=Yes"
 	BillingIP "127.0.0.1"
@@ -13,9 +14,4 @@ Certification
 	BillingWhitelistIPs "127.0.0.1"
 	BillingWhitelistHosts "localhost"
 	SilkDataHashKey "<key>"
-}
-
-Common
-{
-	certification "127.0.0.1", 32000
 }
