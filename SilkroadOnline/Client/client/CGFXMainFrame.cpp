@@ -1,4 +1,7 @@
+#include "client/renderer/GfxTypes.h"
 #include "CGFXMainFrame.h"
+#include "client/CRStateMgr.h"
+#include "client/renderer/GfxTexture.h"
 #include "BSLib/BSDebug.h"   // BSAssertDialog (0x49E490)
 #include "CProcess.h"
 #include "CGWnd.h"
@@ -29,7 +32,7 @@ void*           g_pFrameBits = NULL;     // 0x0110F7C4
 int             g_nFramePitch = 0;       // 0x0110F7C8
 D3DSURFACE_DESC g_d3dsdBackBuffer;       // 0x0110F670 the back buffer description (GFXMSG_DEVICE_RESET)
 D3DCAPS9        g_d3dCaps;               // 0x0110F690 the device caps (CD3DApplication::Initialize3DEnvironment)
-IDirect3DDevice9* g_pd3dDevice = NULL;   // 0x0110F7CC the device (CD3DApplication::Initialize3DEnvironment)
+GfxDevice* g_pd3dDevice = NULL;   // 0x0110F7CC the device (CD3DApplication::Initialize3DEnvironment)
 CGFXVideo3d*    g_pCamera = NULL;        // 0x0110F7EC the video object (CGFXVideo3d ctor / CGame::InitializeGame)
 
 DWORD CGFXMainFrame::s_dwLastFrameUpdateTick = 0;   // 0x0110F998
@@ -401,8 +404,8 @@ char CGFXMainFrame::HandleMessage(int nMsg, int wParam, int lParam)
 {
     if ( nMsg == GFXMSG_DEVICE_RESET )
     {
-        IDirect3DSurface9* pRenderTarget = NULL;
-        if ( g_pd3dDevice->GetRenderTarget(0, &pRenderTarget) != D3D_OK )
+        GfxSurface* pRenderTarget = NULL;
+        if ( g_RStateMgr.GetRenderTarget(0, &pRenderTarget) != D3D_OK )
             return 0;
         pRenderTarget->GetDesc(&g_d3dsdBackBuffer);
         pRenderTarget->Release();

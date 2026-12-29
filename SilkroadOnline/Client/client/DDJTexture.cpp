@@ -1,4 +1,6 @@
+#include "client/renderer/GfxTypes.h"
 #include "DDJTexture.h"
+#include "client/renderer/GfxTexture.h"
 #include "GFXFileManager/FileManager.h"   // IFileManager
 #include <string.h>                        // memcmp
 #include <d3dx9.h>                         // D3DXIMAGE_INFO + the texture-from-memory creators
@@ -17,17 +19,17 @@ BYTE* SetScratchBuffer(BYTE* pBuffer, int nSize)
 }
 
 // 0xB8BCF0
-IDirect3DTexture9* CreateDirect3DTexture(IDirect3DDevice9* pDevice, UINT nWidth, UINT nHeight, UINT nLevels,
+GfxTexture* CreateDirect3DTexture(GfxDevice* pDevice, UINT nWidth, UINT nHeight, UINT nLevels,
                                          D3DFORMAT format, D3DPOOL pool)
 {
-    IDirect3DTexture9* pTexture;
-    if ( FAILED(pDevice->CreateTexture(nWidth, nHeight, nLevels, 0, format, pool, &pTexture, NULL)) )
+    GfxTexture* pTexture;
+    if ( FAILED(gfx::CreateTexture(pDevice, nWidth, nHeight, nLevels, format, pool, &pTexture)) )
         return NULL;
     return pTexture;
 }
 
 // 0xB8C310
-IDirect3DTexture9* CreateTextureFromDDJStream(IDirect3DDevice9* pDevice, IFileManager* pFM, HANDLE hFile,
+GfxTexture* CreateTextureFromDDJStream(GfxDevice* pDevice, IFileManager* pFM, HANDLE hFile,
                                               BOOL bFlag)
 {
     if ( hFile == INVALID_HANDLE_VALUE )
@@ -48,8 +50,13 @@ IDirect3DTexture9* CreateTextureFromDDJStream(IDirect3DDevice9* pDevice, IFileMa
         return NULL;
     }
 
-    IDirect3DTexture9* pTexture;
+    GfxTexture* pTexture;
     HRESULT hr;
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+    // bFlag asks for what D3DX does by default: a full mip chain.
+    pTexture = CD3D11Texture::CreateFromDDS(pDevice, pRecord->abyImage, pRecord->GetImageSize(), bFlag != FALSE);
+    hr = pTexture ? S_OK : E_FAIL;
+#else
     switch ( pRecord->dwResourceType )
     {
     case D3DRTYPE_TEXTURE:
@@ -63,15 +70,16 @@ IDirect3DTexture9* CreateTextureFromDDJStream(IDirect3DDevice9* pDevice, IFileMa
         break;
     case D3DRTYPE_VOLUMETEXTURE:
         hr = D3DXCreateVolumeTextureFromFileInMemory(pDevice, pRecord->abyImage, pRecord->GetImageSize(),
-                                                     reinterpret_cast<IDirect3DVolumeTexture9**>(&pTexture));
+                                                     reinterpret_cast<GfxVolumeTexture**>(&pTexture));
         break;
     case D3DRTYPE_CUBETEXTURE:
         hr = D3DXCreateCubeTextureFromFileInMemory(pDevice, pRecord->abyImage, pRecord->GetImageSize(),
-                                                   reinterpret_cast<IDirect3DCubeTexture9**>(&pTexture));
+                                                   reinterpret_cast<GfxCubeTexture**>(&pTexture));
         break;
     default:
         return NULL;
     }
+#endif
     if ( FAILED(hr) )
         return NULL;
     return pTexture;
@@ -79,7 +87,7 @@ IDirect3DTexture9* CreateTextureFromDDJStream(IDirect3DDevice9* pDevice, IFileMa
 
 // 0xB8C740
 // The whole header must be read (the original pre-fills it with "JMXV" and does not check the read).
-IDirect3DTexture9* LoadJmxDdjTextureFromFileSystem(IDirect3DDevice9* pDevice, IFileManager* pFM,
+GfxTexture* LoadJmxDdjTextureFromFileSystem(GfxDevice* pDevice, IFileManager* pFM,
                                                    const LString& strPath, BOOL bFlag)
 {
     HANDLE hFile = pFM->Open(strPath.c_str(), GENERIC_READ, 0);
@@ -95,7 +103,7 @@ IDirect3DTexture9* LoadJmxDdjTextureFromFileSystem(IDirect3DDevice9* pDevice, IF
         pFM->Close(hFile);
         return NULL;
     }
-    IDirect3DTexture9* pTexture = CreateTextureFromDDJStream(pDevice, pFM, hFile, bFlag);
+    GfxTexture* pTexture = CreateTextureFromDDJStream(pDevice, pFM, hFile, bFlag);
     pFM->Close(hFile);
     return pTexture;
 }

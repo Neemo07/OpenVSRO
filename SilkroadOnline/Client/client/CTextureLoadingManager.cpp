@@ -1,3 +1,5 @@
+#include "client/renderer/GfxTexture.h"
+#include "client/renderer/GfxTypes.h"
 #include "CTextureLoadingManager.h"
 #include "BSLib/BSDebug.h"   // BSDebugOutput (0x49D640)
 #include "CTextureRuntime.h"
@@ -110,13 +112,13 @@ CTextureLoadingManager::~CTextureLoadingManager()
 // ------------------------------------------------------------------------------------------------
 
 // 0xB87680
-void CTextureLoadingManager::SetDevice(IDirect3DDevice9* pDev)
+void CTextureLoadingManager::SetDevice(GfxDevice* pDev)
 {
     InterlockedExchangePointer((void* volatile*)&m_pDevice, pDev);
 }
 
 // 0xB87690
-IDirect3DDevice9* CTextureLoadingManager::GetDevice()
+GfxDevice* CTextureLoadingManager::GetDevice()
 {
     return m_pDevice;   // interlocked-read idiom reduces to a volatile read
 }
@@ -169,8 +171,8 @@ void CTextureLoadingManager::UnregisterRuntimeTexture(CTextureRuntime* pRT)
 void CTextureLoadingManager::QueueTextureLoad(CTextureRuntime* pRT)
 {
     EnterCriticalSection(&m_csWork);
-    IDirect3DTexture9* pDisplaced = NULL;
-    std::map<CTextureRuntime*, IDirect3DTexture9*>::iterator it = m_mapWork.find(pRT);
+    GfxTexture* pDisplaced = NULL;
+    std::map<CTextureRuntime*, GfxTexture*>::iterator it = m_mapWork.find(pRT);
     if (it != m_mapWork.end())
     {
         pDisplaced = it->second;
@@ -193,13 +195,13 @@ void CTextureLoadingManager::QueueTextureLoad(CTextureRuntime* pRT)
 // 0xB8AD80
 void CTextureLoadingManager::QueueTextureDisposal(CTextureRuntime* pRT)
 {
-    IDirect3DTexture9* pTex = pRT->GetTexture();   // quirk: read (and lazy-promote) outside m_csWork
+    GfxTexture* pTex = pRT->GetTexture();   // quirk: read (and lazy-promote) outside m_csWork
     EnterCriticalSection(&m_csWork);
-    IDirect3DTexture9* pDisplaced = NULL;
-    std::map<CTextureRuntime*, IDirect3DTexture9*>::iterator it = m_mapWork.find(pRT);
+    GfxTexture* pDisplaced = NULL;
+    std::map<CTextureRuntime*, GfxTexture*>::iterator it = m_mapWork.find(pRT);
     if (it != m_mapWork.end())
     {
-        IDirect3DTexture9* pQueued = it->second;
+        GfxTexture* pQueued = it->second;
         if (pQueued)
         {
             if (pQueued == pTex)
@@ -224,7 +226,7 @@ void CTextureLoadingManager::QueueTextureDisposal(CTextureRuntime* pRT)
 void CTextureLoadingManager::ClearQueuedTextures()
 {
     EnterCriticalSection(&m_csWork);
-    for (std::map<CTextureRuntime*, IDirect3DTexture9*>::iterator it = m_mapWork.begin();
+    for (std::map<CTextureRuntime*, GfxTexture*>::iterator it = m_mapWork.begin();
          it != m_mapWork.end(); ++it)
     {
         if (it->second)
@@ -261,7 +263,7 @@ BOOL CTextureLoadingManager::CopyRegisteredLoadRequest(CTextureRuntime* pRT, STe
 void CTextureLoadingManager::ProcessTextureWorkBatch()
 {
     std::set<CTextureRuntime*>   setLoads;
-    std::set<IDirect3DTexture9*> setDispose;
+    std::set<GfxTexture*> setDispose;
 
     EnterCriticalSection(&m_csWork);
     if (m_mapWork.empty())
@@ -269,7 +271,7 @@ void CTextureLoadingManager::ProcessTextureWorkBatch()
         LeaveCriticalSection(&m_csWork);
         return;
     }
-    for (std::map<CTextureRuntime*, IDirect3DTexture9*>::iterator it = m_mapWork.begin();
+    for (std::map<CTextureRuntime*, GfxTexture*>::iterator it = m_mapWork.begin();
          it != m_mapWork.end(); ++it)
     {
         if (it->second)
@@ -280,12 +282,12 @@ void CTextureLoadingManager::ProcessTextureWorkBatch()
     m_mapWork.clear();
     LeaveCriticalSection(&m_csWork);
 
-    for (std::set<IDirect3DTexture9*>::iterator itd = setDispose.begin(); itd != setDispose.end(); ++itd)
+    for (std::set<GfxTexture*>::iterator itd = setDispose.begin(); itd != setDispose.end(); ++itd)
         (*itd)->Release();
 
     if (!setLoads.empty())
     {
-        IDirect3DDevice9* pDev = GetDevice();
+        GfxDevice* pDev = GetDevice();
         STextureLoadRequest req;
         STextureLoadRequest reqNow;
         for (std::set<CTextureRuntime*>::iterator itl = setLoads.begin(); itl != setLoads.end(); ++itl)
@@ -293,7 +295,7 @@ void CTextureLoadingManager::ProcessTextureWorkBatch()
             CTextureRuntime* pRT = *itl;
             if (CopyRegisteredLoadRequest(pRT, &req))
             {
-                IDirect3DTexture9* tex = OpenAndCreateRuntimeTexture(pDev, &req);
+                GfxTexture* tex = OpenAndCreateRuntimeTexture(pDev, &req);
                 if (tex)
                 {
                     EnterCriticalSection(&m_csRegistry);
@@ -342,7 +344,7 @@ BYTE* CTextureLoadingManager::EnsureScratchCapacity(size_t n)
 }
 
 // 0xB87F20
-IDirect3DTexture9* CTextureLoadingManager::CreateTextureFromDDJStream(IDirect3DDevice9* pDev, IFileManager* pFM, HANDLE hFile, BOOL bFlag)
+GfxTexture* CTextureLoadingManager::CreateTextureFromDDJStream(GfxDevice* pDev, IFileManager* pFM, HANDLE hFile, BOOL bFlag)
 {
     if (hFile == INVALID_HANDLE_VALUE)
         return NULL;
@@ -366,8 +368,12 @@ IDirect3DTexture9* CTextureLoadingManager::CreateTextureFromDDJStream(IDirect3DD
         return NULL;
     }
 
-    IDirect3DTexture9* pTex = NULL;
+    GfxTexture* pTex = NULL;
     HRESULT hr = E_FAIL;
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+    pTex = CD3D11Texture::CreateFromDDS(pDev, pData, nLen, bFlag != FALSE);
+    hr = pTex ? S_OK : E_FAIL;
+#else
     switch (dwType)
     {
     case D3DRTYPE_TEXTURE:        // 3
@@ -379,25 +385,26 @@ IDirect3DTexture9* CTextureLoadingManager::CreateTextureFromDDJStream(IDirect3DD
                                                      D3DX_DEFAULT, D3DX_DEFAULT, 0, &info, NULL, &pTex);
         break;
     case D3DRTYPE_VOLUMETEXTURE:  // 4
-        hr = D3DXCreateVolumeTextureFromFileInMemory(pDev, pData, nLen, (IDirect3DVolumeTexture9**)&pTex);
+        hr = D3DXCreateVolumeTextureFromFileInMemory(pDev, pData, nLen, (GfxVolumeTexture**)&pTex);
         break;
     case D3DRTYPE_CUBETEXTURE:    // 5
-        hr = D3DXCreateCubeTextureFromFileInMemory(pDev, pData, nLen, (IDirect3DCubeTexture9**)&pTex);
+        hr = D3DXCreateCubeTextureFromFileInMemory(pDev, pData, nLen, (GfxCubeTexture**)&pTex);
         break;
     default:
         return NULL;
     }
+#endif
     return SUCCEEDED(hr) ? pTex : NULL;
 }
 
 // 0xB88420
-IDirect3DTexture9* CTextureLoadingManager::OpenAndCreateRuntimeTexture(IDirect3DDevice9* pDev, STextureLoadRequest* pReq)
+GfxTexture* CTextureLoadingManager::OpenAndCreateRuntimeTexture(GfxDevice* pDev, STextureLoadRequest* pReq)
 {
     HANDLE hFile = pReq->pFileManager->Open(pReq->strPath.c_str(), 0x80000000 /*GENERIC_READ*/, 0); // slot 11
     if (hFile == INVALID_HANDLE_VALUE)
         return NULL;
 
-    IDirect3DTexture9* pTex = NULL;
+    GfxTexture* pTex = NULL;
     if (pReq->dwOffset)
     {
         if (pReq->pFileManager->Seek(hFile, (LONG)pReq->dwOffset, 0) == pReq->dwOffset)   // slot 38

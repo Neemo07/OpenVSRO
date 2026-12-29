@@ -1,0 +1,251 @@
+# D3D11 port — discovery and plan (no code changed)
+
+Date: 2026-12-29. Scope: discovery and planning only. No source code was modified for this
+document (`git status` clean except this file). Phase 1 (BSLib MemPool, see §8) is untouched.
+
+Evidence IDs used below (E-numbers are cited in tables):
+
+| ID | Evidence |
+|---|---|
+| E-01 | This checkout, `master` @ `8e96735a`; `git fetch origin` done; no `renderer/` directory; no `CLIENT_RENDERER` / `OPENVSRO_CLIENT_RENDERER_DX11` / `d3d11.h` anywhere under `SilkroadOnline/Client` (grep: no matches). |
+| E-02 | `docs/MODERNIZE.md:5-7,138-139` — only VS2026 x64 builds remain; x86/VC++2005 dropped Dec 2026 (last x86 commit `70a180e27`); client uses last D3DX9 (`D3DX9_43.dll` next to client). |
+| E-03 | `targets.py:796` — client links `d3d9.lib`, `toolchain\d3dx\Lib\x64\d3dx9.lib`, `dsound.lib`, `dxguid.lib` (x64 D3DX9). |
+| E-04 | `docs/HANDOVER_client_port.md:12` (2026-12-03, stale) — analysis closed: 68,421 client functions, 2,443 ported, 13,519 pending, 33,875 library, 16,386 dead; `docs/address-map.tsv` = 36,901 rows total (counted this session). |
+| E-05 | `C:\Users\ImPro\Downloads\Compressed\dx11-export\README.txt:1-15` — 4 commits on base `6566236d`; apply with `git am --keep-cr`; build `CLIENT_RENDERER=dx11` (define `OPENVSRO_CLIENT_RENDERER_DX11`), **x86 MSVC**. |
+| E-06 | Patch headers 0001–0004 (subjects, bodies, stats) read in full this session; see §2. |
+| E-07 | `docs/client-engine-upgrade.md` as added/updated by the patches (reconstructed from patch hunks; identical copy exists in the study worktree, E-09). |
+| E-08 | Base commit `6566236d3df889b1601e398f25fde4f0c613b150` is **absent** from this repo after `git fetch origin` (`git cat-file` fails; not on `master`/`modernize`). Bundle clone fails: "Repository lacks these prerequisite commits". |
+| E-09 | Study copy `C:\Users\ImPro\.local\share\opencode\worktree\d36ade\dx11-export-study\` contains the applied `renderer/` files (23 files) and `docs/client-engine-upgrade.md` (8,643 bytes), but its `targets.py`/`build.cmd` contain **no** `CLIENT_RENDERER`/`dx11` wiring (grep: no matches) and its `.git` link is broken. Treat as an incomplete/stale copy, not a runnable tree. |
+| E-10 | `C:\Users\ImPro\Downloads\Compressed\Client\sro_client.exe` (user-confirmed client path): 10,126,336 bytes, SHA-256 `DF2862122551F79556A6F0404EABFEFF9A8FD27ABCA34EE93ED80B008B735C3F`, PE machine `0x8664` (x64), ImageBase `0x140000000`, timestamp 2026-12-29. This is an x64 **rebuild**, not the original 32-bit client. |
+| E-11 | IDA headless session `9ece696c` on a temp copy of E-10 (auto-analysis off): `imagebase=0x140000000`; imports include `d3d11!D3D11CreateDeviceAndSwapChain` @ `0x140714C70`, `Direct3DCreate9` @ `0x140714C80`, `D3DCOMPILER_47!D3DCompile`, and 32 `d3dx9_43` imports. Session closed without saving. |
+| E-12 | `C:\Users\ImPro\Desktop\SRO_Client_Analysis_Report.md` describes a **different** exe: 14,176,256 bytes, x86-32, ImageBase `0x00400000`, entry VA `0x00D22E62`, imports `d3d9.dll!Direct3DCreate9`, SHA-256 `e1bc0d3a…` ("Rigid Silkroad" build). A disk search for a 14,176,256-byte exe under Desktop/Downloads/Documents found **no such file**. |
+| E-13 | Current-tree D3D9 counts (script over `SilkroadOnline/Client` `*.cpp/*.h`, this session): `IDirect3D*9` 598 refs / 561 lines / 173 files; `D3DX*` 2,070 lines / 285 files; `SetRenderState` 632; `SetTextureStageState` 870; `SetTransform` 83; `DrawPrimitive*` 106; `SetVertexShader/CreateVertexShader` 23 refs / 9 files; `Direct3DCreate9` 3 sites; DirectSound 151 refs / 17 files; XAudio2 0. |
+| E-14 | Device-creation sites in current source: `client/CD3DApplication.cpp:1143`, `client/CGFXVideo3d.cpp:146`, `client/CDDJD3D.cpp:44` (throwaway helper pair for DDJ loads). Globals: `g_pd3dDevice` @ `0x0110F7CC` (`CGFXMainFrame.cpp:32`), `g_RStateMgr.m_pDevice` @ `0x01112428` (`CRStateMgr.h:13,167`). |
+| E-15 | Shader path in current source: `CVertexShader.cpp:66-68` — `AssembleShader(...)` then `g_RStateMgr.m_pDevice->CreateVertexShader(...)`; header comment cites `AssembleShader (0xC81970)` (`CVertexShader.cpp:2`). |
+| E-16 | `git status --short` clean at start and end of discovery (only this new doc). BSLib MemPool files present at `JMX_Library/EngineCommon/MemPool.h` (`CMemPool : CAllocPool`, line 18) — untouched. |
+
+---
+
+## 1. `PLAN.md` / `evidence/*.md` — missing; what is already ported
+
+**Finding: neither `PLAN.md` nor `evidence/` exists in this checkout.** A recursive search for
+`PLAN`, `evidence`, `task_plan`, `HANDOFF`, `findings`, `progress` found no such planning files
+(only `*Progress*` source files). The instruction to "read PLAN.md and evidence/*.md" cannot be
+satisfied as written; the authoritative status documents actually present are `README.md`,
+`docs/MODERNIZE.md`, `docs/HANDOVER_client_port.md`, `docs/PORTING_RULES.md`, and
+`docs/address-map.tsv`. If a `PLAN.md`/`evidence/` set exists elsewhere (e.g. another machine or an
+uncommitted folder), it was not available to this discovery — **UNKNOWN**.
+
+What those documents establish (with dates — all pre-date the Dec-2026 x64 cutover except
+MODERNIZE):
+
+- **Servers/libraries (most complete):** full C++20/VS2026 x64 rewrite of the Joymax servers;
+  packet/file layouts byte-checked (`check_packets.py`/`check_layouts.py`, 160 types identical);
+  farm tests pass login/world/chat/logout in mixed x86/x64 builds (historic), x64 client played
+  login → town → dungeon → UI windows (MODERNIZE "Results"). Linux port started (`docs/LINUX.md`).
+- **Client (partial, D3D9-only):** analysis of all 68,421 functions closed 2026-12-03 with only
+  2,443 marked ported and 13,519 pending (E-04; numbers are from Dec 3 and are certainly stale —
+  the address map has since grown, but no newer census exists in-repo). The giant/UI tier
+  (entity base chain, CIF/NIF/CPS window chains, ~277 message maps) is analyzed; many bodies
+  remain follow-ups (HANDOVER "Parked"/"Leftover analyses"). The current client builds and runs
+  as **x64 + D3DX9_43** (E-02, E-03, E-10 imports). Chat-by-keyboard, NPCs, fights/skills,
+  teleporting, sound, and long sessions were **not** tested in the x64 client (MODERNIZE "Open").
+- **Renderer:** 100% D3D9/fixed-function today (E-01, E-13). No D3D11 code exists in this tree.
+
+## 2. `dx11-export` inventory — what each file is and how it applies
+
+Directory: `C:\Users\ImPro\Downloads\Compressed\dx11-export\` — 6 files total (E-05, E-06):
+
+| File | Size | What it is |
+|---|---|---|
+| `README.txt` | 727 B | Apply instructions + build flag (E-05). |
+| `0001-…-CL.patch` | 282,487 B | Commit 1/4 `efcd7332`: introduce `CLIENT_RENDERER`, `gfx` layer (`GfxTexture/GfxBuffer/CD3D11Backend/CD3D11Buffer/CD3D11Surface/CD3D11Texture`), tests `D3D11RendererTest/D3D11StateTest`. 79 files, +3,907/−275. Body states: game still renders via D3D9 in both builds. |
+| `0002-…-.patch` | 57,820 B | Commit 2/4 `700fcd01`: `CD3D11VertexShader` (HLSL port of `shader\vss0.c`/`vss2.c`, all 195 `CObjRendererVS` permutations, two-bone skinning) + `D3D11VertexShaderTest`. 17 files, +793/−37. Game still D3D9-only. |
+| `0003-…-.patch` | 57,574 B | Commit 3/4 `8ec29ac5`: remaining fixed-function effects in `CD3D11StateMgr` (specular, bump-env, projected/camera-space texcoords, clip plane, point size via geometry shader), DXT2/4 + DXT mip completion in `CD3D11Texture`, `D3D11EffectsTest`. 11 files, +722/−47. Game still D3D9-only. |
+| `0004-…-.patch` | 357,985 B | Commit 4/4 `2ca5eebd` (**cut-over**): dx11 build creates no D3D9 device; `GfxTypes.h/GfxDevice/GfxApp.h/GfxShader.h` switch types/calls; `CRStateMgr → CD3D11StateMgr`; DDJ via `CreateFromDDS` (power-of-two rounding); Win32 cursor. 180 files, +1,576/−582. |
+| `dx11-4-commits.bundle` | 153,286 B | Git bundle, head `2ca5eebd` (`refs/heads/dx11`). Incremental: requires base `6566236d…` (E-08). |
+
+**Application method: source patches only.** `git am --keep-cr 0001…0004` on a tree containing
+`6566236d`, or fetch the bundle (E-05). There is **no DLL hook and no binary patch** anywhere in
+the export: no `.dll`, no byte patterns, no hook code, no runtime addresses. The unit of change is
+C++ source behind `#ifdef OPENVSRO_CLIENT_RENDERER_DX11` (study-tree headers, E-09/E-11 style:
+`GfxTypes.h:8-26` typedefs `GfxDevice/GfxTexture/GfxVertexBuffer/…` to the `CD3D11*` classes;
+`CD3D11StateMgr.h:18-26` lists covered/not-covered fixed-function surface).
+
+**Completeness caveats (author's own words, E-07):** patches 1–3 are groundwork/tests with the
+game still on D3D9; patch 4 reports *"Seen running: character selection and the world in Jangan"*
+but **not checked**: fullscreen, resizing/Alt+Tab, reflection/glow/shadow options, screenshot key,
+guild marks, long session, side-by-side DX9 comparison; plus a known divergence (viewport-scoped
+clear clears the whole target). `IDirect3D9` is still created in the dx11 build for adapter/mode
+enumeration and caps. The dx11 client ignores server-modified `vss0.c/vss2.c` (HLSL is compiled
+in). Treat the series as a promising x86 prototype, **not** verified-complete: its tests
+(`renderer/test/D3D11*Test.cpp`) are standalone D3D9-vs-D3D11 pixel comparisons, not in-game runs.
+
+**Base-tree problem (load-bearing):** base `6566236d` ("client: show attendance icon on interface
+startup") does not exist in this repo or on `origin` (E-08), and the patches target **x86 MSVC**
+(E-05) while this tree is x64-only (E-02/E-03). Direct `git am` onto current `master` is therefore
+expected to conflict/fail; the amount of drift is **UNKNOWN** until a trial apply is attempted on a
+scratch branch (Phase A, §7 — not done here, per "do not modify source").
+
+Unique files touched across the series: **214** (79+17+11+180 with overlaps), concentrated in
+`SilkroadOnline/Client/client/` (UI `CIF*/CNIF*`, fonts, textures, `CRStateMgr`, `CObjRenderer*`),
+`Landscape/MapEngine/` (`SWorld`, cache/atmosphere), new `client/renderer/` (23 files incl. 4 tests),
+plus `targets.py`, `build.cmd`, `docs/client-engine-upgrade.md`.
+
+## 3. Client-address verification (IDA)
+
+The patches contain **no runtime VAs to verify** (§2). The only client addresses in play are the
+original-exe VAs recorded in `docs/address-map.tsv` and source comments (layout offsets, globals).
+Those VAs describe the 32-bit original (ImageBase `0x400000`, E-12). The exe actually present at
+the confirmed client path is the x64 rebuild (E-10/E-11). Checks (IDA session `9ece696c`, temp
+copy, auto-analysis off — function definitions may be incomplete, so `null` means "not a defined
+function at this VA in this DB", E-11):
+
+| Address (32-bit VA) | Claimed identity | Present x64 exe (E-10/E-11) | Original x86 exe (E-12) | Evidence |
+|---|---|---|---|---|
+| `0x00BB0910` | `CD3DApplication::CD3DApplication` (address-map) | **MISMATCH** — `lookup_funcs: null / Not a function`; imagebase is `0x140000000`, so VA `< imagebase` | **UNCHECKED** — exe not on disk | E-04, E-11 |
+| `0x00BB1E30` | `CD3DApplication::Create` (address-map) | **MISMATCH** (same) | **UNCHECKED** | E-04, E-11 |
+| `0x00C5A710` | `CVertexShader::CVertexShader` "Construct" (address-map) | **MISMATCH** (same) | **UNCHECKED** | E-04, E-11 |
+| `0x01112428` | `g_RStateMgr.m_pDevice` global (`CRStateMgr.h:13`) | **MISMATCH** (same; below imagebase) | **UNCHECKED** | E-14 |
+| `0x0110F7CC` | `g_pd3dDevice` global (`CGFXMainFrame.cpp:32`) | **UNCHECKED** by lookup (not queried); VA-space argument identical to above rows | **UNCHECKED** | E-14 |
+| `0x1407B0910` | RVA-equivalent of `0x00BB0910` in x64 DB (test) | **MISMATCH** — also `null / Not a function` (x64 codegen/layout differs from x86; RVA equivalence does not hold) | n/a | E-11 |
+
+No **MATCH** is claimed for any VA. Imports (E-11) are the positive control: the DB *did* load and
+parse — `D3D11CreateDeviceAndSwapChain`, `Direct3DCreate9`, `D3DCompile`, and the `d3dx9_43` set are
+all present — so the nulls above are meaningful for VA space, with the auto-analysis-off caveat for
+function boundaries. **To upgrade any row to MATCH, the original 32-bit exe (E-12 fingerprint) must
+be supplied and opened; until then all original-VA rows stay UNCHECKED.** (The study-tree x64 exe
+already importing D3D11 — E-11 — also suggests that exe was built from a dx11-carrying tree;
+which tree exactly is **UNKNOWN**.)
+
+## 4. D3D9 usage map in the current source
+
+Counts are this session's grep over `SilkroadOnline/Client` (E-13); the patch doc's older figures
+(447 refs/148 files; 2,095 D3DX lines/288 files, E-07) are close in spirit but stale — use E-13.
+
+- **Device creation (3 sites, E-14):** `CD3DApplication` (adapter/mode/present-params/reset owner —
+  the DX version of the sample framework class; patch doc E-07 describes the same role),
+  `CGFXVideo3d` (`GetDevice()` used by camera/world), and a throwaway device in `CDDJD3D` for
+  one-off DDJ texture work. Shared globals `g_pd3dDevice` (`0x0110F7CC`) and
+  `g_RStateMgr.m_pDevice` (`0x01112428`, `CRStateMgr.h:167` member `+0x000`).
+- **Central state hub:** `CRStateMgr`/`g_RStateMgr` — every `SetRenderState` (632), texture-stage
+  state (870), sampler state, transform (83), light/material, stream/indices, and draw
+  (106 `DrawPrimitive*`) funnels here or through the raw device pointer it exposes. Many callers
+  still grab `g_RStateMgr.m_pDevice` directly (e.g. `SWorld.cpp:2994`, `SBlockCache.cpp:574`,
+  `SAtmosphere.cpp:495,541`, `CCamerWorkingObject.cpp:138,156`, `CIBStatic.h:90`).
+- **Fixed-function surface to reimplement in HLSL:** 3 texture stages (DISABLE/SELECTARG/MODULATE/
+  ADD/SUBTRACT + alpha blends), alpha test, fog, texture transforms incl. projected/camera-space,
+  specular, bump-env luminance (water + `CRTModBumpEnv`), 1 user clip plane (`SWorld` reflection
+  pass), point size (stars), lights (incl. spot-as-point), FVF **and** vertex-declaration paths,
+  triangle fans. The patch series' coverage list (`CD3D11StateMgr.h:18-26`, E-09 headers) matches
+  this surface; explicitly **not** covered there: fixed-function skinning (XYZBn), pixel shaders,
+  indexed fans; stencil is switched off only.
+- **Shaders:** the only client-loaded shaders are `shader\vss0.c`/`vss2.c` from Data.pk2, assembled
+  at runtime via `AssembleShader` → `CreateVertexShader` (E-15); `CObjRendererVS` selects among
+  195 permutations (patch 2, E-06/E-07). No pixel shaders in the original path (per E-07 header).
+- **Textures/resources:** DDJ/DDS loading through D3DX (`D3DXCreateTextureFromFileInMemory[Ex]`,
+  cube/volume variants — all imported, E-11), `CDDJFile/CDDJTexture/CPrimTexture`, async path
+  (`AsyncTextureList`, `CTextureLoadingManager`, `CTextureCache`), render targets/surfaces
+  (reflection, glow/shadow options), LOD copy in `CDDJFile`.
+- **UI & fonts:** the entire `CIF*`/`CNIF*` window tree draws textured quads via `CRStateMgr` +
+  FVF (hence the patches touching ~70 UI files); text via `CNGFontCharManager`/`CGFontCharManager`/
+  `CGFontTexture`/`CNGFontTexture`/`SGFontChar` glyph-texture batches (device grabs at
+  `CNGFontCharManager.cpp:470,521`). Cursor via `DXUtil` device cursor (`DXUtil.cpp:147`) — D3D11
+  needs the Win32 cursor (patch 4 does this). Occlusion via `CVisibleChecker` (`IDirect3DQuery9`,
+  `CVisibleChecker.h:5`) — patch 4 moves queries behind `GfxShader.h`.
+- **Audio (for later targets):** DirectSound 151 refs/17 files, XAudio2 zero (E-13); engine in
+  `CDxSound`-family classes. No asset-cache/PK2-background-loader exists beyond the archive
+  readers (`CJArchiveFm`/`IFileManager`, `GFXFileManager.dll` ships next to the exe, E-10 dir listing).
+
+## 5. Can D3D11 be built in the source rebuild now, or must it hook the original exe?
+
+**Inside the source rebuild — yes, and that is the only credible route.** Reasons:
+
+1. The reference series *is* a source-rebuild port and, on its x86 base tree, reached a running
+   dx11 client (char-select + Jangan world) behind `CLIENT_RENDERER=dx11` (E-06 patch 4 body,
+   E-07). The architecture (gfx typedef layer + `CD3D11StateMgr` mirror + HLSL fixed-function
+   replacement) is independent of x86/x64; nothing in it depends on binary addresses.
+2. This tree already builds the client as x64 against the last D3DX9 (E-02/E-03) and the exe at
+   the client path already imports `D3D11CreateDeviceAndSwapChain` (E-11), proving the toolchain
+   side (Windows SDK `d3d11/d3dcompiler/dxgi`) is available in principle — exact build provenance
+   of that exe is **UNKNOWN** (§3), so this is supporting, not conclusive, evidence.
+3. A DLL/binary-hook route against the original 32-bit exe would have to interpose a D3D11 device
+   behind ~598 D3D9 interface references (E-13) in layout-pinned classes (e.g. `CGFXMainFrame`
+   asserted `0x490`, E-07), fake COM vtables for device/texture/buffer/query objects, and translate
+   every fixed-function call at runtime — strictly harder, no fallback story, and it still needs
+   the original exe (§3: currently absent). **Recommendation: no hook/DLL work unless a
+   binary-only constraint is imposed.**
+
+**But:** the series cannot be landed by blind `git am` onto current `master` — base commit absent
+(E-08), x86-vs-x64 drift, and build wiring already missing in the study copy (E-09). Phase A is
+therefore a *replay/port* of the four commits onto the x64 tree (or onto the last x86 commit
+`70a180e27` if an x86 line is ever revived — not recommended), resolving conflicts file-by-file
+against the §4 map. Expected conflict volume: **UNKNOWN** until a trial apply on a scratch branch.
+
+## 6. Is a 1.5 GB asset cache safe in a 32-bit process?
+
+**No — not as a resident 1.5 GB cache in the original 32-bit process.** Arithmetic (user-mode VA):
+
+- 32-bit process VA = 4 GiB theoretical, 2 GiB usable by default; `/LARGEADDRESSAWARE` on 64-bit
+  Windows raises the user limit to 4 GiB. LAA alone does not create headroom: image (~10–14 MB),
+  DLLs and their heaps, thread stacks (default 1 MB reserved each), the D3D9 driver's in-process
+  allocations, and the game's own pools all consume the same 4 GiB.
+- D3D9 resources are the hidden tax: every texture/buffer has a CPU-side VA footprint (driver
+  bookkeeping + lockable system copies) on top of VRAM. A 1.5 GiB CPU cache *plus* decompressed
+  GPU copies of the same assets *plus* fragmentation (variable-size cache blocks in a 32-bit heap;
+  MemPool fixed-block pools mitigate this only for fixed-size object classes) invites
+  allocation failure long before the nominal limit — the classic failure is not "out of memory"
+  but "no contiguous block of N MB".
+- The rebuilt client is **x64** (E-10: ImageBase `0x140000000`, ~128 TiB VA): there, 1.5 GiB is
+  unremarkable and the binding limits become commit charge / RAM / VRAM, not VA. (The x64 exe's
+  LAA flag is therefore moot.) If the cache is ever backported to a 32-bit binary, cap the resident
+  cache far lower (budget ≤512 MiB–1 GiB of *VA including GPU-resource overhead*, with eviction)
+  and stream from PK2 instead of pinning.
+- Design rule either way: cache **compressed** DDS/DDJ payloads on CPU; create D3D11 GPU resources
+  on demand and let the GPU evict; never hold both a decompressed CPU copy and a GPU copy of the
+  same texture. Budget in *committed bytes*, measured (log), not in nominal file sizes.
+
+## 7. Phases (Phase A = visual parity; each phase has a look/log test)
+
+**Phase A — bring the dx11 series onto current x64 master at visual parity.**
+Replay patches 0001→0004 semantically (typedef layer → buffers/textures → vertex-shader HLSL →
+fixed-function effects → cut-over), wire `CLIENT_RENDERER=dx11` in `targets.py`/`build.cmd` for
+x64, keep dx9 default. *Tests (eyeball + log):* (a) `build.cmd CLIENT_RENDERER=dx11 client`
+succeeds, dx9 build still succeeds; (b) standalone `renderer/test` exes pass (pixel readbacks vs
+D3D9); (c) launch to char-select → enter world in Jangan: terrain, water+reflection, models/
+monsters+skinning, effects, UI windows, minimap, text all match the dx9 build screenshot-for-
+screenshot; (d) the patch-4 unchecked list (E-07): fullscreen toggle, resize, Alt+Tab away/back,
+reflection/glow/shadow options on/off, screenshot key, guild marks, 30-min soak — each logged
+pass/fail. *Exit:* parity checklist green or divergences ticketed; no fix silently changes dx9.
+
+**Phase B — parity hardening (still no enhancements).**
+Side-by-side capture harness (same account/scene, both renderers), fix viewport-clear divergence
+and any remaining direct-device leaks found by grep (`IDirect3DDevice9*` outside the gfx layer =
+0 in dx11 build). *Test:* automated diff of paired screenshots beyond a stated tolerance must be
+empty on the Phase-A scenes; log lists every remaining `IDirect3D9` use (caps/enumeration only).
+
+**Phase C — engine: PK2/background loading + bounded asset cache.**
+Async PK2 reader (loose-file override first), streaming texture/mesh cache with the §6 budget,
+loading without hitching traversal. *Test:* log shows cache hits/evictions and peak committed
+bytes under budget; teleport/rides between regions show no multi-second stalls and no
+missing-texture flashes; forced-eviction run stays stable. (x64 build: budget is RAM/commit, §6.)
+
+**Phase D — audio: XAudio2/WASAPI with DirectSound fallback.**
+Replace the 151-ref DirectSound path (E-13) behind the same class surface; stream music/effects
+from the cache. *Test:* log-in/world/music/SFX audible, no crackle at 30-min soak; fallback flag
+reproduces DirectSound behavior; mute/pause/device-unplug handled without crash.
+
+**Phase E — enhancements (only after A–D):** GPU instancing (terrain/props), GPU skinning
+(characters), multithreaded scene prep, cheaper shadows/reflections, normal mapping, morph meshes.
+One at a time behind build/runtime flags. *Test per item:* before/after screenshots + a logged
+frame-time measurement in the same scene (threading must not change draw order where order is
+visible, cf. `SWorld::RenderVisibleObjects` hash-order note in MODERNIZE).
+
+## 8. Explicitly untouched
+
+Phase 1 BSLib MemPool (`JMX_Library/EngineCommon/MemPool.h`, `CMemPool`/`CAllocPool`/
+`CMemPoolManager`, E-16) was not read for editing and not modified; `git status` was clean before
+and after discovery except this document. No source file was edited, no patch was applied, and the
+IDA session used a temp copy of the exe (closed unsaved, E-11).
+
+**STOP — awaiting approval before any Phase A work.**

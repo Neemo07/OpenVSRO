@@ -1,3 +1,4 @@
+#include "client/renderer/GfxTypes.h"
 #include "CRTGeometry.h"
 #include "EngineCommon/MemPool.h"   // CMemPool: the pools defined here
 #include "SMaterialTextureSource.h"
@@ -253,7 +254,7 @@ BOOL CRTGeometry::BuildRuntimeGeometry()
 
                 // BUG: the material lookup and handle results are assumed non-null before dereference.
                 CPrimMtrl* material = m_resource->GetMaterial(m_materialSet, materialId);
-                IDirect3DTexture9* pTexture = material->GetTexture();   // 0xBF8280
+                GfxTexture* pTexture = material->GetTexture();   // 0xBF8280
 
                 batch->materialId = materialId;
                 batch->dwMaterialFlags = material->m_data.dwFlags;
@@ -346,7 +347,7 @@ void CRTGeometry::ApplyMeshState(int enabled)
 }
 
 // 0xC39F70
-IDirect3DBaseTexture9* CRTGeometry::GetMaterialTexture(DWORD dwMaterialId)
+GfxBaseTexture* CRTGeometry::GetMaterialTexture(DWORD dwMaterialId)
 {
     if (!m_materialOverrides.empty())
     {
@@ -688,7 +689,7 @@ void CRTGeometry::BuildMaterialCoverage()
 }
 
 // 0xBC7F60
-IDirect3DTexture9* SCRTGeometryRangeElem::GetLightmapTexture() const
+GfxTexture* SCRTGeometryRangeElem::GetLightmapTexture() const
 {
     if (!pLightmapTexture)
         return NULL;

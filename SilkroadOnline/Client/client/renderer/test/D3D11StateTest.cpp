@@ -1,0 +1,536 @@
+// Standalone check of CD3D11StateMgr: draws with Direct3D 9 state settings into an off-screen target and
+// reads pixels back. Not part of the client. From a shell with the VS build tools (toolchain\env.cmd):
+//   cl /nologo /EHsc D3D11StateTest.cpp ..\CD3D11StateMgr.cpp ..\CD3D11Texture.cpp ..\CD3D11Buffer.cpp ..\CD3D11Surface.cpp ..\CD3D11VertexShader.cpp d3d11.lib d3dcompiler.lib
+#include "../CD3D11StateMgr.h"
+#include <stdio.h>
+#include <string.h>
+
+static int g_failures = 0;
+static const UINT kSize = 64;
+
+#define CHECK(condition) \
+    do { if (!(condition)) { printf("FAIL line %d: %s\n", __LINE__, #condition); ++g_failures; } } while (0)
+#define CHECK_PIXEL(x, y, expected) CheckPixel(__LINE__, x, y, expected)
+
+struct Screen { float x, y, z, rhw; DWORD color; float u, v; };
+struct Model { float x, y, z, nx, ny, nz, u, v; };
+
+static ID3D11Device* g_device;
+static ID3D11DeviceContext* g_context;
+static ID3D11Texture2D* g_target;
+static ID3D11Texture2D* g_staging;
+
+// The pixel as 0x00RRGGBB.
+static DWORD ReadPixel(UINT x, UINT y)
+{
+    g_context->CopyResource(g_staging, g_target);
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    if (FAILED(g_context->Map(g_staging, 0, D3D11_MAP_READ, 0, &mapped)))
+        return 0xffffffff;
+    const BYTE* p = static_cast<const BYTE*>(mapped.pData) + y * mapped.RowPitch + x * 4;
+    const DWORD result = (p[0] << 16) | (p[1] << 8) | p[2];     // R8G8B8A8
+    g_context->Unmap(g_staging, 0);
+    return result;
+}
+
+// Within 2 of each channel.
+static void CheckPixel(int line, UINT x, UINT y, DWORD expected)
+{
+    const DWORD got = ReadPixel(x, y);
+    for (int shift = 0; shift < 24; shift += 8)
+    {
+        const int difference = static_cast<int>((got >> shift) & 0xff) - static_cast<int>((expected >> shift) & 0xff);
+        if (difference < -2 || difference > 2)
+        {
+            printf("FAIL line %d: pixel %06lx, expected %06lx\n", line, got, expected);
+            ++g_failures;
+            return;
+        }
+    }
+}
+
+static void Quad(Screen (&q)[4], float left, float top, float right, float bottom, DWORD color, float z = 0.5f)
+{
+    // Direct3D 9 screen coordinates: pixel centres are whole numbers, so edges sit at -0.5.
+    const Screen v[4] = {
+        { left - 0.5f, top - 0.5f, z, 1, color, 0, 0 }, { right - 0.5f, top - 0.5f, z, 1, color, 1, 0 },
+        { right - 0.5f, bottom - 0.5f, z, 1, color, 1, 1 }, { left - 0.5f, bottom - 0.5f, z, 1, color, 0, 1 }
+    };
+    memcpy(q, v, sizeof(v));
+}
+
+static CD3D11Texture* Solid(DWORD texel)
+{
+    CD3D11Texture* texture = CD3D11Texture::Create(g_device, 4, 4, 1, D3DFMT_A8R8G8B8);
+    D3DLOCKED_RECT locked;
+    CHECK(SUCCEEDED(texture->Lock(&locked, NULL)));
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x)
+            reinterpret_cast<DWORD*>(static_cast<BYTE*>(locked.pBits) + y * locked.Pitch)[x] = texel;
+    CHECK(SUCCEEDED(texture->Unlock()));
+    return texture;
+}
+
+static void CheckTwoStreams(CD3D11StateMgr& states)
+{
+    const float positions[4][3] = { { -1, 1, 0 }, { 1, 1, 0 }, { 1, -1, 0 }, { -1, -1, 0 } };
+    const D3DCOLOR colors[4] = { 0xff336699, 0xff336699, 0xff336699, 0xff336699 };
+    const D3DVERTEXELEMENT9 declaration[] = {
+        { 0, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0 },
+        { 1, 0, D3DDECLTYPE_D3DCOLOR, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR, 0 },
+        D3DDECL_END()
+    };
+    CD3D11Buffer* first = CD3D11Buffer::CreateVertexBuffer(g_device, sizeof(positions), 0);
+    CD3D11Buffer* second = CD3D11Buffer::CreateVertexBuffer(g_device, sizeof(colors), 0);
+    void* bytes = NULL;
+    CHECK(SUCCEEDED(first->Lock(0, 0, &bytes, 0)));
+    memcpy(bytes, positions, sizeof(positions));
+    first->Unlock();
+    CHECK(SUCCEEDED(second->Lock(0, 0, &bytes, 0)));
+    memcpy(bytes, colors, sizeof(colors));
+    second->Unlock();
+
+    states.ResetStates();
+    const D3DVIEWPORT9 viewport = { 0, 0, kSize, kSize, 0.0f, 1.0f };
+    states.SetViewport(viewport);
+    states.SetRenderState(D3DRS_ZENABLE, FALSE);
+    states.SetRenderState(D3DRS_LIGHTING, FALSE);
+    states.SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+    states.SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG2);
+    states.SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+    CHECK(SUCCEEDED(states.SetVertexDeclaration(declaration)));
+    states.SetStreamSource(0, first, 0, 12);
+    states.SetStreamSource(1, second, 0, 4);
+    states.Clear(D3DCLEAR_TARGET, 0xff000000, 1.0f, 0);
+    CHECK(SUCCEEDED(states.DrawPrimitive(D3DPT_TRIANGLEFAN, 0, 2)));
+    CHECK_PIXEL(32, 32, 0x336699);
+    states.SetStreamSource(0, NULL, 0, 0);
+    states.SetStreamSource(1, NULL, 0, 0);
+    first->Release();
+    second->Release();
+}
+
+static void CheckDynamic(CD3D11StateMgr& states)
+{
+    CD3D11Buffer* ring = CD3D11Buffer::CreateVertexBuffer(g_device, 8 * sizeof(Screen), D3DUSAGE_DYNAMIC);
+    states.ResetStates();
+    const D3DVIEWPORT9 viewport = { 0, 0, kSize, kSize, 0.0f, 1.0f };
+    states.SetViewport(viewport);
+    states.SetRenderState(D3DRS_ZENABLE, FALSE);
+    states.SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+    states.SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG2);
+    states.SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+    states.SetStreamSource(0, ring, 0, sizeof(Screen));
+    const DWORD colors[3] = { 0xffff0000, 0xff00ff00, 0xff0000ff };
+    for (int i = 0; i < 3; ++i)
+    {
+        // quads 0 and 1 fill the ring; the third starts over
+        const UINT quad = i % 2;
+        const DWORD flags = quad ? D3DLOCK_NOOVERWRITE : D3DLOCK_DISCARD;
+        Screen q[4];
+        Quad(q, 0, 0, 64, 64, colors[i]);
+        void* bytes = NULL;
+        CHECK(SUCCEEDED(ring->Lock(quad * sizeof(q), sizeof(q), &bytes, flags)));
+        memcpy(bytes, q, sizeof(q));
+        CHECK(SUCCEEDED(ring->Unlock()));
+        CHECK(SUCCEEDED(states.DrawPrimitive(D3DPT_TRIANGLEFAN, quad * 4, 2)));
+        CHECK_PIXEL(32, 32, colors[i] & 0xffffff);
+    }
+    void* bytes = NULL;
+    CHECK(ring->Lock(8 * sizeof(Screen), 4, &bytes, 0) == E_INVALIDARG);
+    states.SetStreamSource(0, NULL, 0, 0);
+    ring->Release();
+}
+
+// A full-target quad of one colour, or of texture 0.
+static void Fill(CD3D11StateMgr& states, DWORD color, bool textured)
+{
+    states.SetRenderState(D3DRS_ZENABLE, FALSE);
+    states.SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+    states.SetTextureStageState(0, D3DTSS_COLOROP, textured ? D3DTOP_SELECTARG1 : D3DTOP_SELECTARG2);
+    states.SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+    states.SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+    Screen q[4];
+    Quad(q, 0, 0, 64, 64, color);
+    CHECK(SUCCEEDED(states.DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, q, sizeof(Screen))));
+}
+
+static void CheckTargets(CD3D11StateMgr& states)
+{
+    states.ResetStates();
+    CD3D11Texture* offscreen = CD3D11Texture::CreateRenderTarget(g_device, 32, 32, D3DFMT_A8R8G8B8);
+    CD3D11Surface* surface = CD3D11Surface::OfTexture(offscreen);
+    CD3D11Surface* depth = CD3D11Surface::CreateDepth(g_device, 32, 32, D3DFMT_D16);
+    CHECK(offscreen && surface && depth);
+
+    // Save the targets, draw into the texture, restore, draw the texture.
+    CD3D11Surface* saved = NULL;
+    CD3D11Surface* savedDepth = NULL;
+    CHECK(SUCCEEDED(states.GetRenderTarget(0, &saved)));
+    CHECK(SUCCEEDED(states.GetDepthStencilSurface(&savedDepth)));
+    CHECK(SUCCEEDED(states.SetRenderTarget(0, surface)));
+    CHECK(SUCCEEDED(states.SetDepthStencilSurface(depth)));
+    states.Clear(D3DCLEAR_TARGET, 0xff203040, 1.0f, 0);
+    CHECK(SUCCEEDED(states.SetRenderTarget(0, saved)));
+    CHECK(SUCCEEDED(states.SetDepthStencilSurface(savedDepth)));
+    states.Clear(D3DCLEAR_TARGET, 0xff000000, 1.0f, 0);
+    states.SetTexture(0, offscreen);
+    Fill(states, 0xffffffff, true);
+    CHECK_PIXEL(48, 48, 0x203040);
+
+    // Copy the screen into a lockable texture, scaled down, as screenshots and shadows do.
+    states.SetTexture(0, NULL);
+    Fill(states, 0xff804020, false);
+    CD3D11Texture* copy = CD3D11Texture::Create(g_device, 16, 16, 1, D3DFMT_A8R8G8B8);
+    CD3D11Surface* copySurface = CD3D11Surface::OfTexture(copy);
+    const RECT part = { 4, 4, 12, 12 };
+    CHECK(SUCCEEDED(states.CopySurface(copySurface, &part, saved, NULL, true)));
+    D3DLOCKED_RECT locked;
+    CHECK(SUCCEEDED(copy->Lock(&locked, NULL)));
+    const DWORD* inside = reinterpret_cast<const DWORD*>(static_cast<BYTE*>(locked.pBits) + 8 * locked.Pitch);
+    CHECK(inside[8] == 0xff804020);
+    CHECK(inside[0] == 0);
+    copy->Unlock();
+
+    // Target to target, after which the caller's states still apply.
+    CHECK(SUCCEEDED(states.CopySurface(surface, NULL, saved, NULL, false)));
+    states.SetTexture(0, offscreen);
+    states.Clear(D3DCLEAR_TARGET, 0xff000000, 1.0f, 0);
+    Fill(states, 0xffffffff, true);
+    CHECK_PIXEL(32, 32, 0x804020);
+
+    states.SetTexture(0, NULL);
+    saved->Release();
+    savedDepth->Release();
+    copySurface->Release();
+    copy->Release();
+    surface->Release();
+    depth->Release();
+    offscreen->Release();
+}
+
+static void CheckTextures(CD3D11StateMgr& states)
+{
+    // magic and header of a 2 x 2 A8R8G8B8 image, then room for six faces
+    DWORD file[32 + 24] = { 0x20534444, 124, 0, 2, 2 };
+    file[1 + 19] = 0x41;
+    file[1 + 21] = 32;
+    file[1 + 22] = 0xff0000;
+    file[1 + 23] = 0x00ff00;
+    file[1 + 24] = 0x0000ff;
+    file[1 + 25] = 0xff000000;
+    const DWORD texels[4] = { 0xff000000, 0xff404040, 0xff808080, 0xffc0c0c0 };
+    for (int i = 0; i < 24; ++i)
+        file[32 + i] = texels[i % 4];
+
+    // The second mip level is the average of the four texels.
+    CD3D11Texture* mipped = CD3D11Texture::CreateFromDDS(g_device, file, 128 + 16, true);
+    CHECK(mipped != NULL);
+    D3D11_TEXTURE2D_DESC desc;
+    mipped->Resource()->GetDesc(&desc);
+    CHECK(desc.MipLevels == 2);
+    states.ResetStates();
+    states.SetTexture(0, mipped);
+    states.SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
+    const float bias = 8.0f;
+    states.SetSamplerState(0, D3DSAMP_MIPMAPLODBIAS, *reinterpret_cast<const DWORD*>(&bias));
+    Fill(states, 0xffffffff, true);
+    CHECK_PIXEL(32, 32, 0x606060);
+    states.SetTexture(0, NULL);
+    mipped->Release();
+
+    // A single-level DXT1 image with a full chain becomes A8R8G8B8: the right half black, the
+    // left red, so level 1 (4 x 4) keeps the halves and level 3 is their average. DXT2 loads.
+    DWORD dxt[32 + 8] = { 0x20534444, 124, 0, 8, 8 };
+    dxt[1 + 19] = 4;
+    dxt[1 + 20] = D3DFMT_DXT1;
+    for (int block = 0; block < 4; ++block)
+    {
+        dxt[32 + 2 * block] = block & 1 ? 0x00000000 : 0xf800f800;
+        dxt[32 + 2 * block + 1] = 0;
+    }
+    CD3D11Texture* chain = CD3D11Texture::CreateFromDDS(g_device, dxt, 128 + 32, true);
+    CHECK(chain != NULL && chain->Format() == D3DFMT_A8R8G8B8);
+    states.ResetStates();
+    states.SetTexture(0, chain);
+    states.SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
+    states.SetSamplerState(0, D3DSAMP_MIPMAPLODBIAS, *reinterpret_cast<const DWORD*>(&bias));
+    Fill(states, 0xffffffff, true);
+    CHECK_PIXEL(32, 32, 0x800000);
+    states.SetTexture(0, NULL);
+    chain->Release();
+    dxt[1 + 20] = D3DFMT_DXT2;
+    CD3D11Texture* premultiplied = CD3D11Texture::CreateFromDDS(g_device, dxt, 128 + 32);
+    CHECK(premultiplied == NULL);                       // four 16-byte blocks need 64 bytes
+    DWORD dx2[32 + 16] = {};
+    memcpy(dx2, dxt, 128);
+    premultiplied = CD3D11Texture::CreateFromDDS(g_device, dx2, sizeof(dx2));
+    CHECK(premultiplied != NULL && premultiplied->Format() == D3DFMT_DXT2);
+    if (premultiplied)
+        premultiplied->Release();
+
+    file[1 + 27] = 0x200 | 0xfc00;          // cube map
+    CD3D11Texture* cube = CD3D11Texture::CreateFromDDS(g_device, file, 128 + 6 * 16);
+    CHECK(cube != NULL && !cube->Is2D());
+    CHECK(states.SetTexture(0, cube) == E_NOTIMPL);
+    CHECK(CD3D11Texture::CreateFromDDS(g_device, file, 128 + 6 * 16 - 1) == NULL);
+    if (cube)
+        cube->Release();
+
+    file[1 + 27] = 0x200000;                // volume, two slices
+    file[1 + 5] = 2;
+    CD3D11Texture* volume = CD3D11Texture::CreateFromDDS(g_device, file, 128 + 2 * 16);
+    CHECK(volume != NULL && !volume->Is2D() && volume->View() != NULL);
+    if (volume)
+        volume->Release();
+}
+
+int main()
+{
+    D3D_FEATURE_LEVEL level;
+    if (FAILED(D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION,
+                                 &g_device, &level, &g_context)))
+    {
+        printf("no D3D11 device\n");
+        return 1;
+    }
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = desc.Height = kSize;
+    desc.MipLevels = desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ID3D11RenderTargetView* view = NULL;
+    CHECK(SUCCEEDED(g_device->CreateTexture2D(&desc, NULL, &g_target)));
+    CHECK(SUCCEEDED(g_device->CreateRenderTargetView(g_target, NULL, &view)));
+    desc.BindFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    CHECK(SUCCEEDED(g_device->CreateTexture2D(&desc, NULL, &g_staging)));
+    ID3D11Texture2D* depthTexture = NULL;
+    ID3D11DepthStencilView* depth = NULL;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.CPUAccessFlags = 0;
+    desc.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    CHECK(SUCCEEDED(g_device->CreateTexture2D(&desc, NULL, &depthTexture)));
+    CHECK(SUCCEEDED(g_device->CreateDepthStencilView(depthTexture, NULL, &depth)));
+
+    CD3D11StateMgr states;
+    const HRESULT hr = states.Initialize(g_device, g_context);
+    if (FAILED(hr))
+    {
+        printf("Initialize failed 0x%08lx\n", hr);
+        return 1;
+    }
+    CD3D11Surface* targetSurface = CD3D11Surface::Wrap(view);
+    CD3D11Surface* depthSurface = CD3D11Surface::Wrap(depth);
+    CHECK(SUCCEEDED(states.SetRenderTarget(0, targetSurface)));
+    CHECK(SUCCEEDED(states.SetDepthStencilSurface(depthSurface)));
+    const D3DVIEWPORT9 viewport = { 0, 0, kSize, kSize, 0.0f, 1.0f };
+    states.SetViewport(viewport);
+    const DWORD clear = D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER;
+    Screen q[4];
+
+    CD3D11Texture* green = Solid(0xff00ff00);
+    CD3D11Texture* gray = Solid(0x80808080);
+
+    // Triangle fan of pre-transformed vertices, diffuse only; its edges land on the pixel grid.
+    states.Clear(clear, 0xff000000, 1.0f, 0);
+    states.SetRenderState(D3DRS_ZENABLE, FALSE);
+    states.SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+    states.SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+    states.SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+    states.SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
+    Quad(q, 16, 16, 48, 48, 0xffff0000);
+    CHECK(SUCCEEDED(states.DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, q, sizeof(Screen))));
+    CHECK_PIXEL(16, 16, 0xff0000);
+    CHECK_PIXEL(47, 47, 0xff0000);
+    CHECK_PIXEL(47, 16, 0xff0000);
+    CHECK_PIXEL(15, 16, 0x000000);
+    CHECK_PIXEL(48, 47, 0x000000);
+
+    // Texture stages: texture, texture x diffuse, x 2, add, and the texture factor.
+    states.SetTexture(0, gray);
+    states.SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+    Quad(q, 0, 0, 64, 64, 0xff808000);
+    states.DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, q, sizeof(Screen));
+    CHECK_PIXEL(32, 32, 0x808080);
+    states.SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+    states.SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+    states.DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, q, sizeof(Screen));
+    CHECK_PIXEL(32, 32, 0x404000);
+    states.SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE2X);
+    states.DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, q, sizeof(Screen));
+    CHECK_PIXEL(32, 32, 0x808000);
+    states.SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_ADD);
+    states.SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_TFACTOR);
+    states.SetRenderState(D3DRS_TEXTUREFACTOR, 0xff200000);
+    states.DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, q, sizeof(Screen));
+    CHECK_PIXEL(32, 32, 0xa08080);
+
+    // A second stage works on the first one's result.
+    states.SetTexture(1, green);
+    states.SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
+    states.SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_MODULATE);
+    states.SetTextureStageState(1, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+    states.SetTextureStageState(1, D3DTSS_COLORARG2, D3DTA_CURRENT);
+    states.SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 0);
+    states.DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, q, sizeof(Screen));
+    CHECK_PIXEL(32, 32, 0x008000);
+    states.SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+
+    // Alpha blending and alpha test (the gray texture's alpha is 0x80).
+    states.Clear(clear, 0xff0000ff, 1.0f, 0);
+    states.SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+    states.SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+    states.SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+    states.SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+    states.DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, q, sizeof(Screen));
+    CHECK_PIXEL(32, 32, 0x4040c0);
+    states.SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+    states.Clear(clear, 0xff0000ff, 1.0f, 0);
+    states.SetRenderState(D3DRS_ALPHATESTENABLE, TRUE);
+    states.SetRenderState(D3DRS_ALPHAFUNC, D3DCMP_GREATER);
+    states.SetRenderState(D3DRS_ALPHAREF, 0x80);
+    states.DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, q, sizeof(Screen));
+    CHECK_PIXEL(32, 32, 0x0000ff);
+    states.SetRenderState(D3DRS_ALPHAREF, 0x7f);
+    states.DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, q, sizeof(Screen));
+    CHECK_PIXEL(32, 32, 0x808080);
+    states.SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+
+    // Depth test, and clockwise front faces.
+    states.Clear(clear, 0xff000000, 1.0f, 0);
+    states.SetTexture(0, NULL);
+    states.SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+    states.SetRenderState(D3DRS_ZENABLE, TRUE);
+    Quad(q, 0, 0, 64, 64, 0xff00ff00, 0.3f);
+    states.DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, q, sizeof(Screen));
+    Quad(q, 0, 0, 64, 64, 0xffff0000, 0.6f);
+    states.DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, q, sizeof(Screen));
+    CHECK_PIXEL(32, 32, 0x00ff00);
+    states.SetRenderState(D3DRS_ZENABLE, FALSE);
+    states.SetRenderState(D3DRS_CULLMODE, D3DCULL_CW);
+    states.DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, q, sizeof(Screen));
+    CHECK_PIXEL(32, 32, 0x00ff00);
+    states.SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
+    states.DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, q, sizeof(Screen));
+    CHECK_PIXEL(32, 32, 0xff0000);
+
+    // Transformed, lit vertices from buffers: a quad facing a directional light.
+    const Model model[4] = {
+        { -1, 1, 0, 0, 0, -1, 0, 0 }, { 1, 1, 0, 0, 0, -1, 1, 0 },
+        { 1, -1, 0, 0, 0, -1, 1, 1 }, { -1, -1, 0, 0, 0, -1, 0, 1 }
+    };
+    const WORD indices[6] = { 0, 1, 2, 0, 2, 3 };
+    CD3D11Buffer* vertexBuffer = CD3D11Buffer::CreateVertexBuffer(g_device, sizeof(model), 0);
+    CD3D11Buffer* indexBuffer = CD3D11Buffer::CreateIndexBuffer(g_device, sizeof(indices), 0, D3DFMT_INDEX16);
+    CHECK(vertexBuffer && indexBuffer);
+    void* bytes = NULL;
+    CHECK(SUCCEEDED(vertexBuffer->Lock(0, 0, &bytes, 0)));
+    memcpy(bytes, model, sizeof(model));
+    CHECK(SUCCEEDED(vertexBuffer->Unlock()));
+    CHECK(SUCCEEDED(indexBuffer->Lock(0, sizeof(indices), &bytes, 0)));
+    memcpy(bytes, indices, sizeof(indices));
+    CHECK(SUCCEEDED(indexBuffer->Unlock()));
+
+    // The quad covers the middle half: world scale 0.5, camera-space z 0.5.
+    D3DMATRIX world = {};
+    world._11 = world._22 = 0.5f;
+    world._33 = world._44 = 1.0f;
+    world._43 = 0.5f;
+    states.SetTransform(D3DTS_WORLD, &world);
+    D3DMATERIAL9 material = {};
+    material.Diffuse.r = material.Diffuse.g = material.Diffuse.b = material.Diffuse.a = 1.0f;
+    states.SetMaterial(&material);
+    D3DLIGHT9 light = {};
+    light.Type = D3DLIGHT_DIRECTIONAL;
+    light.Diffuse.r = 0.5f;
+    light.Diffuse.g = 0.25f;
+    light.Direction.z = 1.0f;
+    states.SetLight(0, &light);
+    states.LightEnable(0, TRUE);
+    states.SetFVF(D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1);
+    states.SetStreamSource(0, vertexBuffer, 0, sizeof(Model));
+    states.SetIndices(indexBuffer);
+    states.Clear(clear, 0xff000000, 1.0f, 0);
+    CHECK(SUCCEEDED(states.DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 4, 0, 2)));
+    CHECK_PIXEL(32, 32, 0x804000);
+    CHECK_PIXEL(8, 8, 0x000000);
+    states.Clear(clear, 0xff000000, 1.0f, 0);
+    CHECK(SUCCEEDED(states.DrawPrimitive(D3DPT_TRIANGLEFAN, 0, 2)));
+    CHECK_PIXEL(32, 32, 0x804000);
+
+    // Linear fog halfway between the lit colour and white.
+    states.SetRenderState(D3DRS_FOGENABLE, TRUE);
+    states.SetRenderState(D3DRS_FOGVERTEXMODE, D3DFOG_LINEAR);
+    states.SetRenderState(D3DRS_FOGCOLOR, 0xffffffff);
+    const float start = 0.0f, end = 1.0f;
+    states.SetRenderState(D3DRS_FOGSTART, *reinterpret_cast<const DWORD*>(&start));
+    states.SetRenderState(D3DRS_FOGEND, *reinterpret_cast<const DWORD*>(&end));
+    states.DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 4, 0, 2);
+    CHECK_PIXEL(32, 32, 0xc0a080);
+    states.SetRenderState(D3DRS_FOGENABLE, FALSE);
+
+    // Texture transform: camera-space position as the coordinates.
+    D3DMATRIX zero = {};
+    zero._41 = zero._42 = 0.5f;
+    states.SetRenderState(D3DRS_LIGHTING, FALSE);
+    states.SetTexture(0, green);
+    states.SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+    states.SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_CAMERASPACEPOSITION);
+    states.SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
+    states.SetTransform(D3DTS_TEXTURE0, &zero);
+    states.DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 4, 0, 2);
+    CHECK_PIXEL(32, 32, 0x00ff00);
+
+    // Indexed vertices from memory, and many appends through the dynamic buffer.
+    states.ResetStates();
+    states.SetViewport(viewport);
+    states.SetRenderState(D3DRS_ZENABLE, FALSE);
+    states.SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+    states.SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG2);
+    states.SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+    Quad(q, 0, 0, 64, 64, 0xff0000ff);
+    CHECK(SUCCEEDED(states.DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, 4, 2, indices, D3DFMT_INDEX16, q,
+                                                  sizeof(Screen))));
+    CHECK_PIXEL(32, 32, 0x0000ff);
+    for (int i = 0; i < 6000; ++i)
+    {
+        Quad(q, 0, 0, 64, 64, i == 5999 ? 0xffff00ff : 0xff000000);
+        states.DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, q, sizeof(Screen));
+    }
+    CHECK_PIXEL(32, 32, 0xff00ff);
+
+    // A vertex declaration over two streams: positions, and colours from a second buffer.
+    CheckTwoStreams(states);
+
+    // A dynamic ring: append without overwriting, then start over.
+    CheckDynamic(states);
+
+    // Render to a texture and back, surface copies, cube maps, volumes and mip generation.
+    CheckTargets(states);
+    CheckTextures(states);
+
+    // Unsupported vertex formats are refused.
+    states.SetFVF(D3DFVF_XYZB2 | D3DFVF_NORMAL | D3DFVF_TEX1 | D3DFVF_LASTBETA_UBYTE4);
+    CHECK(states.DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, q, sizeof(Screen)) == E_NOTIMPL);
+
+    states.Shutdown();
+    targetSurface->Release();
+    depthSurface->Release();
+    green->Release();
+    gray->Release();
+    vertexBuffer->Release();
+    indexBuffer->Release();
+    depth->Release();
+    depthTexture->Release();
+    view->Release();
+    g_staging->Release();
+    g_target->Release();
+    g_context->Release();
+    g_device->Release();
+    printf(g_failures ? "%d failure(s)\n" : "all checks passed\n", g_failures);
+    return g_failures ? 1 : 0;
+}
