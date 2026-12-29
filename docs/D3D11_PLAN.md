@@ -241,6 +241,37 @@ One at a time behind build/runtime flags. *Test per item:* before/after screensh
 frame-time measurement in the same scene (threading must not change draw order where order is
 visible, cf. `SWorld::RenderVisibleObjects` hash-order note in MODERNIZE).
 
+## 9. Phase A verification results (2026-12-30, branch dx11-port @ 6a0cc30c)
+
+All in-game checks via `Silkroad.exe` launcher → Start → login 1/1 → char select → world,
+screenshots taken by desktop capture (1366×768). dx11 exe swapped into the Client folder
+(original backed up as `sro_client_user_backup.exe`, restored after; SHA-256 verified).
+
+| Check | Result | Evidence |
+|---|---|---|
+| dx9 build still links | PASS | `build.cmd client` LINK ok (9,925,632 B) |
+| dx11 build links, imports D3D11 | PASS | `build\dx11\bin\sro_client.exe`; dumpbin: `D3D11CreateDeviceAndSwapChain`, `D3DCompile` |
+| Renderer/State/Effects standalone tests | PASS (23/24) | RendererTest + StateTest exit 0; EffectsTest only `points 2` differs (GS quad alignment) |
+| Login → char select → Jangan world | PASS | screenshots: login scene, skinned model+weapon, terrain/NPC/fire/minimap/text match dx9 |
+| Movement (click-to-move) | PASS | gate→Grassland, coords X6420→6418 |
+| ESC system menu + Options dialog | PASS | Video tab renders; dropdowns operate |
+| PrintScreen screenshot key | PASS | new `ScreenShot\SRO[2026-12-29 23-19-50]_00.jpg` (181 KB) written by dx11 build |
+| Guild window (`g`) | PASS (cold) | mini guild panel opens; spawn fade frame is normal |
+| Fullscreen on (Options→Apply) | PASS | edge-to-edge stable at +10 s/+20 s, no crash |
+| Fullscreen revert via UI | NOT VERIFIED | synthetic clicks never registered on the Setting-tab scroll-list row (`GAME_WINDOW_MODE`, scrollable, row 14 of 24); code path `CIFOption_Game.cpp:270` → `ReapplyDisplayOptions` is renderer-agnostic, no divergence suspected |
+| Window resize (MoveWindow) | PASS | 1024×600 and back, responsive throughout |
+| Water Reflection Off → Apply | PASS | option row flips to Off; world keeps rendering |
+| Bloom Effect Off → Apply | PASS | row flips to Off; world renders |
+| Shadow Detail→Nothing → Apply | FAIL (UI) | keyboard selection shows Nothing, reverts to Detail after Apply; needs dx9 comparison to classify (same handler code in both builds) |
+| Options Apply (any) — post-Apply frame | **FAIL (dx11-specific)** | after Apply+Confirm the frame degrades to sky/water only (no terrain geometry/UI/character) and **persists**; process stays responsive. dx9 control with identical steps: healthy scene. Suspect: `gfx::ResetDevice` → `g_gfxStates.ResetStates()` + `ReleaseTargets`/`CreateTargets` (`renderer/GfxDevice.cpp:68`). Recovered once after ~20 s, not reliably. |
+| 25-min soak (dx11, in world) | PASS | WS flat 986.3 MB, PM 992.6→992.5 MB, responsive at every 5-min shot |
+| Paired dx9 vs dx11 (char select + spawn) | PASS (visual) | same scenes, same layout/text; dx9 standard WS 665 MB vs dx11 986 MB (D3D11 staging/pools) |
+
+Phase A is **not** fully green: the post-Apply reset-frame failure blocks the
+fullscreen-revert and shadow toggles from being classified. Fix that first
+(Phase B item 1), then re-run: fullscreen revert via Game-tab row, Shadow
+Nothing, and a 30-min soak. MemPool untouched throughout.
+
 ## 8. Explicitly untouched
 
 Phase 1 BSLib MemPool (`JMX_Library/EngineCommon/MemPool.h`, `CMemPool`/`CAllocPool`/
