@@ -274,6 +274,20 @@ regression). The post-Apply blank frame is fixed (`131e3af2`). A manual
 30-second mouse test by a human would close the first item. MemPool untouched
 throughout.
 
+### Phase B results (2026-12-30)
+
+- Viewport-clear divergence fixed (`3f5332cb`): `CD3D11StateMgr::Clear`
+  scissor-restricts to the viewport like D3D9.
+- Paired dx9/dx11 spawn captures: structurally identical (same camera, pose,
+  layout, text); 27% pixels differ >16, dominated by idle-animation phase and
+  time-of-day sky drift between runs — pixel-exact pairing across separate
+  sessions isn't achievable. No renderer-attributable divergence found.
+- `points 2` GS alignment: 3 theories tried (inset, shift, rounded-size), all
+  worse or neutral; reverted to baseline. In-game impact is star brightness at
+  night only. Left as a known minor divergence.
+- Direct-device audit: zero raw `m_pDevice->` calls outside the gfx layer;
+  remaining `IDirect3D9*` only for caps/enumeration (`GfxApp.h`) and in tests.
+
 ## 8. Explicitly untouched
 
 Phase 1 BSLib MemPool (`JMX_Library/EngineCommon/MemPool.h`, `CMemPool`/`CAllocPool`/
