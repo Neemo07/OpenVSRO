@@ -42,6 +42,11 @@ void CRStateMgr::ResetCachedStates()
     for ( int nState = 0; nState < kMaxRenderState; ++nState )
         m_adwRenderState[nState] = kInvalidState;
     m_dwFVF = kInvalidState;
+    // Not in the original (dx11): the D3D11 manager's ResetStates clears its bound shader, so the
+    // cache must not keep believing the old one is bound (SetFVF would only cache, never reach the
+    // manager, and skinned draws would silently use the fixed-function layout). Harmless on D3D9,
+    // whose reset also unbinds the shader the cache then has to re-set.
+    m_pVertexShader = NULL;
 
     for ( int nStage = 0; nStage < kMaxTextureStage; ++nStage )
     {

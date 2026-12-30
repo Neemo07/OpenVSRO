@@ -215,6 +215,13 @@ HRESULT CD3D11Backend::Resize(UINT width, UINT height)
     }
     HRESULT hr = m_swapChain->ResizeBuffers(0, width, height,
                                            DXGI_FORMAT_UNKNOWN, 0);
+    // Not in the original (dx11): right after SetFullscreenState the chain can still be
+    // transitioning and ResizeBuffers fails transiently; one retry after a present-less pump
+    // usually lands it. Without this, CreateTargets never runs and every draw is discarded
+    // until the next reset.
+    if (FAILED(hr))
+        hr = m_swapChain->ResizeBuffers(0, width, height,
+                                        DXGI_FORMAT_UNKNOWN, 0);
     if (SUCCEEDED(hr))
         hr = CreateBackBuffer();
     if (SUCCEEDED(hr))
@@ -291,7 +298,15 @@ void CD3D11Backend::End2D()
 
 HRESULT CD3D11Backend::Present(UINT syncInterval)
 {
-    return IsInitialized() ? m_swapChain->Present(syncInterval, 0) : E_UNEXPECTED;
+    if (!IsInitialized())
+        return E_UNEXPECTED;
+    HRESULT hr = m_swapChain->Present(syncInterval, 0);
+    // Not in the original (dx11): after a fullscreen resize the chain can report occluded; the
+    // frame is simply presented again next tick. Without this the screen stays on the last
+    // presented buffer (sky/water) until some unrelated present succeeds.
+    if (hr == DXGI_STATUS_OCCLUDED)
+        hr = S_OK;
+    return hr;
 }
 
 void CD3D11Backend::Shutdown()
