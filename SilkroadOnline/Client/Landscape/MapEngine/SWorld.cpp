@@ -4020,7 +4020,20 @@ void SWorld::RenderObjectShadowTargets(const fast_multi_map<DWORD, DWORD>* pObje
             continue;
 
         SShadowSlot& slot = m_pShadowSlots[s_nShadowSlotsUsed];
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+        // Phase E (not in the original): render straight into the slot's 32x32 texture at the
+        // same 94x94-equivalent projection scaled to the slot, skipping the 96x96 shadow map
+        // and the per-object CopySurface. The decal reads the slot texture the same way.
+        {
+            GfxSurface* pSlotTarget = NULL;
+            gfx::GetSurface(slot.pTexture, &pSlotTarget);
+            g_RStateMgr.SetRenderTarget(0, pSlotTarget);
+            if (pSlotTarget)
+                pSlotTarget->Release();
+        }
+#else
         g_RStateMgr.SetRenderTarget(0, pShadowSurface);
+#endif
         g_RStateMgr.SetDepthStencilSurface(NULL);
         if ( g_RStateMgr.BeginScene() < 0 )
             continue;
@@ -4063,7 +4076,11 @@ void SWorld::RenderObjectShadowTargets(const fast_multi_map<DWORD, DWORD>* pObje
         }
 
         // The model alone into the inside of the shadow map, then into the slot's texture.
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+        D3DVIEWPORT9 viewport = { 1, 1, 30, 30, 0.0f, 1.0f };   // Phase E: slot texture directly
+#else
         D3DVIEWPORT9 viewport = { 1, 1, 94, 94, 0.0f, 1.0f };
+#endif
         g_RStateMgr.SetViewport(&viewport);
         g_RStateMgr.SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
         IObjRenderer* pRenderer = g_GlobalObj.GetRenderer();
@@ -4073,6 +4090,10 @@ void SWorld::RenderObjectShadowTargets(const fast_multi_map<DWORD, DWORD>* pObje
         g_RStateMgr.SetRenderState(D3DRS_ZENABLE, D3DZB_TRUE);
         g_RStateMgr.EndScene();
 
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+        // Phase E: already rendered into the slot texture; no copy needed.
+        (void)s_rcShadowTexture;
+#else
         GfxSurface* pMapSurface = NULL;
         GfxSurface* pSlotSurface = NULL;
         gfx::GetSurface(m_pShadowMapTexture, &pMapSurface);
@@ -4080,6 +4101,7 @@ void SWorld::RenderObjectShadowTargets(const fast_multi_map<DWORD, DWORD>* pObje
         gfx::CopySurface(pSlotSurface, &s_rcShadowTexture, pMapSurface, NULL, D3DX_FILTER_TRIANGLE | D3DX_FILTER_MIRROR | D3DX_FILTER_DITHER);
         ReleaseAndClear(pMapSurface);
         ReleaseAndClear(pSlotSurface);
+#endif
         ++s_nShadowSlotsUsed;
     }
 
