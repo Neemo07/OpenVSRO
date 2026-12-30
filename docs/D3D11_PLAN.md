@@ -304,8 +304,8 @@ throughout.
   dx11 in-game PrintScreens showed character+HUD during movement, dx9
   control identical, `dx11_shader_errors.log` empty). Cause unconfirmed;
   treat as a one-off capture artifact unless it recurs. Cloth-in-motion,
-  water and shadow parity remain unverified by matched pair (manual check
-  pending).
+  water and shadow parity: verified by matched pair + manual check
+  (2026-12-30, cloth swing, lake edge and cast shadows all pass).
 
 ## 8. Explicitly untouched
 
