@@ -289,6 +289,12 @@ throughout.
   + an `INSTANCEOFFSET` element, but terrain blocks each own a distinct vertex
   buffer (per-block heights), so instancing terrain needs a VB merge refactor
   first. Deferred; the instanced draw path is ready for merged meshes.
+- Multithreaded scene prep (Phase E scoping): `PrepareVisibleBlocks` per-block
+  work (`BuildTerrainLayer`, `PrepareObjects`, alpha) mixes file I/O, GPU uploads
+  and cache acquires whose thread-safety is unproven; `CollectVisibleWorldBlocks`
+  intertwines cache acquires/releases with frustum tests. Parallelizing safely
+  needs a resource-loader audit first. Deferred with the constraint recorded;
+  no speculative threads added.
 - Direct-device audit: zero raw `m_pDevice->` calls outside the gfx layer;
   remaining `IDirect3D9*` only for caps/enumeration (`GfxApp.h`) and in tests.
 
