@@ -88,7 +88,9 @@ struct V
     float2 uv0 : TEXCOORD0;
     float2 uv1 : TEXCOORD1;
     float2 uv2 : TEXCOORD2;
-    float3 instanceOffset : INSTANCEOFFSET;   // Phase E: 0 unless the instanced layout is bound
+    // No INSTANCEOFFSET input: every layout bound for this shader lacks that element, and
+    // CreateInputLayout then fails, silently dropping all fixed-function draws (terrain,
+    // sky, HUD). Instancing stays dormant (no callers) until terrain VBs are merged.
 };
 // Texture coordinates carry their divisor in z (1 unless the stage is projected).
 struct P
@@ -132,7 +134,7 @@ O VS(V v)
     }
     else
     {
-        float4 inWorld = mul(float4(v.position.xyz + v.instanceOffset, 1), world);
+        float4 inWorld = mul(float4(v.position.xyz, 1), world);
         o.clip = dot(inWorld, clipPlane);
         float4 p = mul(inWorld, view);
         eye = p.xyz;
@@ -423,7 +425,8 @@ CD3D11StateMgr::CD3D11StateMgr()
     : m_device(NULL), m_context(NULL), m_target(NULL), m_depth(NULL), m_blitter(NULL), m_shader(NULL), m_registerBuffer(NULL),
       m_pointShader(NULL),
       m_vertexShader(NULL),
-      m_pixelShader(NULL), m_vertexCode(NULL), m_constants(NULL), m_defaults(NULL), m_fanIndices(NULL)
+      m_pixelShader(NULL), m_vertexCode(NULL), m_constants(NULL), m_defaults(NULL), m_fanIndices(NULL),
+      m_instanceBuffer(NULL), m_instanceOffset(0), m_instanceStride(0)
 {
     const Stream vertices = { NULL, 0, 0, D3D11_BIND_VERTEX_BUFFER };
     const Stream indices = { NULL, 0, 0, D3D11_BIND_INDEX_BUFFER };
