@@ -53,7 +53,6 @@
 #include "DDJTexture.h"                        // LoadJmxDdjTextureFromFileSystem
 #include "IResourceMgr.h"                      // g_GlobalObj.m_pResourceMgr
 #include "IDxSound.h"                         // m_pAudioDevice (the CDxSound of the resource manager)
-#include "CDxSound.h"                         // Phase D fallback engine (see Initialize)
 #include "CStreamingMusicPlayer.h"            // CreateGlobalAudioStream / DestroyGlobalAudioStream
 #include "Landscape/MapEngine/SWorld.h"
 #include "client/ClientNet.h"               // g_pClientNet (CClientNet)
@@ -395,22 +394,8 @@ char CGame::Initialize(int /*nParam*/)
     m_pAudioDevice = static_cast<IDxSound*>(pResourceManager->CreateDxSound());   // slot 11
     if ( m_pAudioDevice->Create(GetHWnd(), DSSCL_PRIORITY, 22, 16, 1, 10.0f) )
         g_GlobalObj.m_pAudioDevice = m_pAudioDevice;                              // 0xBBDB40
-#ifdef OPENVSRO_CLIENT_AUDIO_XAUDIO2
-    else
-    {
-        // Phase D (not in the original): the XAudio2 engine failed to create; fall back to the
-        // original DirectSound engine so the client is never left soundless.
-        delete m_pAudioDevice;
-        m_pAudioDevice = new CDxSound;
-        if ( m_pAudioDevice->Create(GetHWnd(), DSSCL_PRIORITY, 22, 16, 1, 10.0f) )
-            g_GlobalObj.m_pAudioDevice = m_pAudioDevice;
-    }
-#endif
     m_pAudioDevice->SetDistanceRange(100.0f, 300.0f);
-    // Not in the original (Phase D): the streaming music player needs a DirectSound device; the
-    // XAudio2 engine has none, so the stream is skipped there (music silent) instead of crashing.
-    if ( IDirectSound8* pDirectSound = m_pAudioDevice->GetDirectSound() )
-        CreateGlobalAudioStream(GetHWnd(), pDirectSound, m_pMusicFM, PostMusicFinishedMessage);
+    CreateGlobalAudioStream(GetHWnd(), m_pAudioDevice->GetDirectSound(), m_pMusicFM, PostMusicFinishedMessage);
     // Not in the original (fix): the original sets it through g_pSoundBody (slot 18), which keeps the volume
     // LoadStartupOptions already gave it and so never reaches the new stream; the stream is set itself.
     SetStreamingMusicVolume(m_audioOptions.abMute[SAudioOptions::CHANNEL_MUSIC]

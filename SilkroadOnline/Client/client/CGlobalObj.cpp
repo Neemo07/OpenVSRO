@@ -216,9 +216,7 @@ BOOL CGlobalObj::CreateObjectRenderer()
 void CGlobalObj::AdvanceFrameClock(int nElapsedMs)
 {
     ++m_dwOption188;   // the frame counter
-    // Not in the original (Phase D): the hard cast to CDxSound is only valid for the DirectSound
-    // engine; the XAudio2 engine has no deferred listener settings to commit.
-    if (m_pAudioDevice && m_pAudioDevice->GetDirectSound())
+    if (m_pAudioDevice)
         static_cast<CDxSound*>(m_pAudioDevice)->CommitDeferredSettings();   // 0xBF7980 (non-virtual)
 
     if (nElapsedMs < 0)

@@ -86,9 +86,6 @@ OPTIONS = {
     # packed copies (CFileManagerOverride, bounded payload cache). Off by default;
     # CLIENT_LOOSE_OVERRIDE=1 enables it.
     'CLIENT_LOOSE_OVERRIDE': None,
-    # Not in the original (Phase D): the sound engine. directsound (default) is the original
-    # CDxSound; xaudio2 builds CDxSoundXAudio2 behind the same IDxSound interface.
-    'CLIENT_AUDIO': 'directsound',
     # Not in the original: the type.txt language (CGame::LoadStartupOptions) when type.txt names
     # none the client knows (the stock vSRO "Vietnam"), 4 = English by default: its word wrap and
     # login flags instead of the zero-initialised Korean ones. A known name still wins.
@@ -773,14 +770,6 @@ def describe(b, o):
         CL_DEFS.append('/DOPENVSRO_CLIENT_RENDERER_DX11')
     if o.CLIENT_LOOSE_OVERRIDE is not None:
         CL_DEFS.append('/DOPENVSRO_CLIENT_LOOSE_OVERRIDE')
-    audio = (o.CLIENT_AUDIO or 'directsound').lower()
-    if audio not in ('directsound', 'xaudio2'):
-        raise ValueError('CLIENT_AUDIO must be directsound or xaudio2')
-    if audio == 'xaudio2':
-        CL_DEFS.append('/DOPENVSRO_CLIENT_AUDIO_XAUDIO2')
-        # The Windows SDK's <xaudio2.h> requires _WIN32_WINNT >= 0x0602 (Windows 8); the base
-        # define lives in CFLAGS, so append the override here (later /D wins).
-        CL_DEFS.append('/D_WIN32_WINNT=0x0602')
     if o.CLIENT_UI_LANGUAGE:
         CL_DEFS.append('/DCLIENT_UI_LANGUAGE_OVERRIDE=' + o.CLIENT_UI_LANGUAGE)
     if o.CLIENT_DEFAULT_LANGUAGE:
@@ -814,8 +803,6 @@ def describe(b, o):
                    if renderer == 'dx11' else [])
     if o.CLIENT_LOOSE_OVERRIDE is not None:
         CL_RENDERER += ['SilkroadOnline\\Client\\client\\CFileManagerOverride.cpp']
-    if audio == 'xaudio2':
-        CL_RENDERER += ['SilkroadOnline\\Client\\client\\CDxSoundXAudio2.cpp']
     CL_OBJS = cc(CLIENT) + cc(CL_RENDERER) + ogg(CL_OGG) + vorbis(CL_VORBIS) + jpeg(CL_JPEG)
     b.lib(LIBDIR + '\\sro_client.lib', CL_OBJS)
     b.alias('client_lib', LIBDIR + '\\sro_client.lib')
@@ -834,8 +821,6 @@ def describe(b, o):
                  'ddraw.lib']
     if renderer == 'dx11':
         CL_DXLIBS += ['d3d11.lib', 'dxgi.lib', 'd3dcompiler.lib']
-    if audio == 'xaudio2':
-        CL_DXLIBS += ['xaudio2.lib']
     CL_SYSLIBS = ['kernel32.lib', 'user32.lib', 'gdi32.lib', 'advapi32.lib', 'shell32.lib',
                   'ole32.lib', 'oleaut32.lib', 'winmm.lib', 'ws2_32.lib', 'wininet.lib',
                   'imm32.lib', 'version.lib', 'comctl32.lib', 'shlwapi.lib', 'iphlpapi.lib']
