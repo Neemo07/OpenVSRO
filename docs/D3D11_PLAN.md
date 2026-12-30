@@ -306,16 +306,6 @@ throughout.
   treat as a one-off capture artifact unless it recurs. Cloth-in-motion,
   water and shadow parity: verified by matched pair + manual check
   (2026-12-30, cloth swing, lake edge and cast shadows all pass).
-- Terrain VB merge attempt (2026-12-30, dx11 only, **not merged**): tried a
-  per-frame merged lighting pass — one world-baked position/normal VB + one
-  32-bit global IB, tile UVs rebound per batch, fallback to the split path on
-  any failure. Profiled in-world (alternating A/B, same session, 300-frame
-  blocks): split ~6.8 ms/frame vs merged ~7.3 ms/frame — no measured gain,
-  because the merge rebuilds from the live per-block buffers every frame
-  (edge heights are restitched per frame). Color parity not tested (paired
-  dx9/dx11 runs landed at different times of day). Work preserved on local
-  branch `dx11-terrain-vb-merge-wip` (`85563fbb`); do not merge to
-  `dx11-parity`.
 
 ## 8. Explicitly untouched
 
