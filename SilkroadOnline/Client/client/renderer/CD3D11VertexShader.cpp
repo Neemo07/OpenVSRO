@@ -1,4 +1,5 @@
 #include "CD3D11VertexShader.h"
+#include "CD3D11FailureLog.h"
 #include <d3dcompiler.h>
 #include <stdio.h>
 #include <vector>
@@ -153,6 +154,25 @@ P VS(V v)
         { D3DDECLUSAGE_BLENDINDICES, "BLENDINDICES" }, { D3DDECLUSAGE_NORMAL, "NORMAL" },
         { D3DDECLUSAGE_TEXCOORD, "TEXCOORD" }, { D3DDECLUSAGE_COLOR, "COLOR" }
     };
+
+    // The declaration being bound, for failure reports.
+    std::string DescribeElements(const D3DVERTEXELEMENT9* elements, UINT count)
+    {
+        std::string detail;
+        char text[128];
+        sprintf_s(text, "declCount=%u", count);
+        detail = text;
+        for (UINT i = 0; i < count; ++i)
+        {
+            const D3DVERTEXELEMENT9& e = elements[i];
+            sprintf_s(text, " [%u] stream=%u offset=%u type=%u usage=%u usageIndex=%u", i,
+                      static_cast<unsigned>(e.Stream), static_cast<unsigned>(e.Offset),
+                      static_cast<unsigned>(e.Type), static_cast<unsigned>(e.Usage),
+                      static_cast<unsigned>(e.UsageIndex));
+            detail += text;
+        }
+        return detail;
+    }
 }
 
 CD3D11VertexShader::CD3D11VertexShader()
@@ -202,10 +222,28 @@ ID3D11VertexShader* CD3D11VertexShader::Shader()
         { "TECHNIQUE", text[0] }, { "LIGHT", text[1] }, { "TEXCOORD", text[2] }, { "FOG", text[3] },
         { NULL, NULL }
     };
-    if (FAILED(D3DCompile(kShader, sizeof(kShader) - 1, "OpenVSRO.D3D11.Mesh", macros, NULL, "VS", "vs_4_0",
-                          D3DCOMPILE_ENABLE_STRICTNESS, 0, &m_code, NULL)))
+    char params[96];
+    sprintf_s(params, "technique=%d light=%d texCoord=%d fog=%d", m_technique, m_light, m_texCoord, m_fog);
+    ID3DBlob* errors = NULL;
+    const HRESULT compileHr = D3DCompile(kShader, sizeof(kShader) - 1, "OpenVSRO.D3D11.Mesh", macros, NULL,
+                                         "VS", "vs_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &m_code, &errors);
+    if (FAILED(compileHr))
+    {
+        CD3D11Failure::Report("Mesh VS compile", compileHr,
+                              std::string(params) + " " + CD3D11Failure::BlobText(errors));
+        if (errors)
+            errors->Release();
         return NULL;
-    m_device->CreateVertexShader(m_code->GetBufferPointer(), m_code->GetBufferSize(), NULL, &m_shader);
+    }
+    if (errors)
+        errors->Release();
+    const HRESULT createHr = m_device->CreateVertexShader(m_code->GetBufferPointer(),
+                                                          m_code->GetBufferSize(), NULL, &m_shader);
+    if (FAILED(createHr))
+    {
+        CD3D11Failure::Report("Mesh VS create", createHr, params);
+        return NULL;
+    }
     return m_shader;
 }
 
@@ -236,13 +274,29 @@ ID3D11InputLayout* CD3D11VertexShader::InputLayout(const D3DVERTEXELEMENT9* elem
         case D3DDECLTYPE_D3DCOLOR: element.Format = DXGI_FORMAT_B8G8R8A8_UNORM; break;
         }
         if (!element.SemanticName || element.Format == DXGI_FORMAT_UNKNOWN)
+        {
+            char params[96];
+            sprintf_s(params, "technique=%d light=%d texCoord=%d fog=%d unsupported element %u",
+                      m_technique, m_light, m_texCoord, m_fog, i);
+            CD3D11Failure::Report("Mesh VS CreateInputLayout", E_INVALIDARG,
+                                  std::string(params) + " " + DescribeElements(elements, count));
             return NULL;
+        }
         to.push_back(element);
     }
     ID3D11InputLayout* layout = NULL;
-    if (FAILED(m_device->CreateInputLayout(&to[0], static_cast<UINT>(to.size()), m_code->GetBufferPointer(),
-                                           m_code->GetBufferSize(), &layout)))
+    const HRESULT layoutHr = m_device->CreateInputLayout(&to[0], static_cast<UINT>(to.size()),
+                                                         m_code->GetBufferPointer(),
+                                                         m_code->GetBufferSize(), &layout);
+    if (FAILED(layoutHr))
+    {
+        char params[96];
+        sprintf_s(params, "technique=%d light=%d texCoord=%d fog=%d", m_technique, m_light, m_texCoord,
+                  m_fog);
+        CD3D11Failure::Report("Mesh VS CreateInputLayout", layoutHr,
+                              std::string(params) + " " + DescribeElements(elements, count));
         return NULL;
+    }
     m_layouts[key] = layout;
     return layout;
 }

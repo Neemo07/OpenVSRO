@@ -1,4 +1,5 @@
 #include "CD3D11StateMgr.h"
+#include "CD3D11FailureLog.h"
 #include <d3dcompiler.h>
 #include <stddef.h>
 #include <string.h>
@@ -26,6 +27,32 @@ namespace
         float result;
         memcpy(&result, &value, sizeof(result));
         return result;
+    }
+
+    // The vertex format in use, for failure reports: the FVF, or every
+    // declaration element (stream/usage/index/type/offset).
+    std::string DescribeVertexFormat(DWORD fvf, const D3DVERTEXELEMENT9* declaration,
+                                     UINT declarationCount, bool instanced)
+    {
+        char text[160];
+        if (!declarationCount)
+        {
+            sprintf_s(text, "fvf=0x%08X instanced=%d", static_cast<unsigned>(fvf), instanced ? 1 : 0);
+            return text;
+        }
+        std::string detail;
+        sprintf_s(text, "declCount=%u instanced=%d", declarationCount, instanced ? 1 : 0);
+        detail = text;
+        for (UINT i = 0; i < declarationCount; ++i)
+        {
+            const D3DVERTEXELEMENT9& e = declaration[i];
+            sprintf_s(text, " [%u] stream=%u offset=%u type=%u usage=%u usageIndex=%u", i,
+                      static_cast<unsigned>(e.Stream), static_cast<unsigned>(e.Offset),
+                      static_cast<unsigned>(e.Type), static_cast<unsigned>(e.Usage),
+                      static_cast<unsigned>(e.UsageIndex));
+            detail += text;
+        }
+        return detail;
     }
 
     // vertex flags of the shader
@@ -456,23 +483,50 @@ HRESULT CD3D11StateMgr::Initialize(ID3D11Device* device, ID3D11DeviceContext* co
 
     ID3DBlob* pixelCode = NULL;
     ID3DBlob* pointCode = NULL;
+    ID3DBlob* errors = NULL;
     HRESULT hr = D3DCompile(kShader, sizeof(kShader) - 1, "OpenVSRO.D3D11.FixedFunction", NULL, NULL,
-                            "VS", "vs_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &m_vertexCode, NULL);
+                            "VS", "vs_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &m_vertexCode, &errors);
+    if (FAILED(hr))
+        CD3D11Failure::Report("FixedFunction VS compile", hr, CD3D11Failure::BlobText(errors));
+    SafeRelease(errors);
     if (SUCCEEDED(hr))
+    {
         hr = D3DCompile(kShader, sizeof(kShader) - 1, "OpenVSRO.D3D11.FixedFunction", NULL, NULL,
-                        "PS", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &pixelCode, NULL);
+                        "PS", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &pixelCode, &errors);
+        if (FAILED(hr))
+            CD3D11Failure::Report("FixedFunction PS compile", hr, CD3D11Failure::BlobText(errors));
+        SafeRelease(errors);
+    }
     if (SUCCEEDED(hr))
+    {
         hr = D3DCompile(kShader, sizeof(kShader) - 1, "OpenVSRO.D3D11.FixedFunction", NULL, NULL,
-                        "GS", "gs_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &pointCode, NULL);
+                        "GS", "gs_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &pointCode, &errors);
+        if (FAILED(hr))
+            CD3D11Failure::Report("FixedFunction GS (points) compile", hr,
+                                  CD3D11Failure::BlobText(errors));
+        SafeRelease(errors);
+    }
     if (SUCCEEDED(hr))
+    {
         hr = m_device->CreateGeometryShader(pointCode->GetBufferPointer(), pointCode->GetBufferSize(),
                                             NULL, &m_pointShader);
+        if (FAILED(hr))
+            CD3D11Failure::Report("FixedFunction GS (points) create", hr, std::string());
+    }
     if (SUCCEEDED(hr))
+    {
         hr = m_device->CreateVertexShader(m_vertexCode->GetBufferPointer(), m_vertexCode->GetBufferSize(),
                                           NULL, &m_vertexShader);
+        if (FAILED(hr))
+            CD3D11Failure::Report("FixedFunction VS create", hr, std::string());
+    }
     if (SUCCEEDED(hr))
+    {
         hr = m_device->CreatePixelShader(pixelCode->GetBufferPointer(), pixelCode->GetBufferSize(),
                                          NULL, &m_pixelShader);
+        if (FAILED(hr))
+            CD3D11Failure::Report("FixedFunction PS create", hr, std::string());
+    }
     SafeRelease(pixelCode);
     SafeRelease(pointCode);
 
@@ -1137,9 +1191,15 @@ ID3D11InputLayout* CD3D11StateMgr::InputLayout(DWORD* flags)
                                 D3D11_INPUT_PER_INSTANCE_DATA, 1 };
     }
     Layout layout = { NULL, found };
-    if (FAILED(m_device->CreateInputLayout(all, elementCount, m_vertexCode->GetBufferPointer(),
-                                           m_vertexCode->GetBufferSize(), &layout.layout)))
+    const HRESULT layoutHr = m_device->CreateInputLayout(all, elementCount, m_vertexCode->GetBufferPointer(),
+                                                         m_vertexCode->GetBufferSize(), &layout.layout);
+    if (FAILED(layoutHr))
+    {
+        CD3D11Failure::Report("FixedFunction VS CreateInputLayout", layoutHr,
+                              DescribeVertexFormat(m_fvf, m_declaration, m_declarationCount,
+                                                   m_instanceBuffer != NULL));
         return NULL;
+    }
     m_layouts[key] = layout;
     *flags = found;
     return layout.layout;

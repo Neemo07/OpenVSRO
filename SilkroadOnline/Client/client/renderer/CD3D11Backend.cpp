@@ -1,4 +1,5 @@
 #include "CD3D11Backend.h"
+#include "CD3D11FailureLog.h"
 #include <d3dcompiler.h>
 #include <string.h>
 
@@ -113,6 +114,8 @@ HRESULT CD3D11Backend::Create2DPipeline()
     };
     HRESULT hr = D3DCompile(shader, sizeof(shader) - 1, "OpenVSRO.D3D11.2D", NULL, NULL,
                             "VS", "vs_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &vs, &errors);
+    if (FAILED(hr))
+        CD3D11Failure::Report("2D VS compile", hr, CD3D11Failure::BlobText(errors));
     if (errors)
     {
         errors->Release();
@@ -122,6 +125,8 @@ HRESULT CD3D11Backend::Create2DPipeline()
         goto done;
     hr = D3DCompile(shader, sizeof(shader) - 1, "OpenVSRO.D3D11.2D", NULL, NULL,
                     "PS", "ps_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &ps, &errors);
+    if (FAILED(hr))
+        CD3D11Failure::Report("2D PS compile", hr, CD3D11Failure::BlobText(errors));
     if (errors)
     {
         errors->Release();
@@ -132,16 +137,26 @@ HRESULT CD3D11Backend::Create2DPipeline()
     hr = m_device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), NULL,
                                      &m_vertexShader);
     if (FAILED(hr))
+    {
+        CD3D11Failure::Report("2D VS create", hr, std::string());
         goto done;
+    }
     hr = m_device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), NULL,
                                     &m_pixelShader);
     if (FAILED(hr))
+    {
+        CD3D11Failure::Report("2D PS create", hr, std::string());
         goto done;
+    }
 
     hr = m_device->CreateInputLayout(inputElements, ARRAYSIZE(inputElements), vs->GetBufferPointer(),
                                     vs->GetBufferSize(), &m_inputLayout);
     if (FAILED(hr))
+    {
+        CD3D11Failure::Report("2D VS CreateInputLayout", hr,
+                              "elements=POSITION:0,COLOR:0,TEXCOORD:0 (stream 0, offsets 0/8/12)");
         goto done;
+    }
 
     buffer.ByteWidth = sizeof(Vertex) * 6;
     buffer.Usage = D3D11_USAGE_DYNAMIC;
