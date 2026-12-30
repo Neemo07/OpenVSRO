@@ -297,6 +297,15 @@ throughout.
   no speculative threads added.
 - Direct-device audit: zero raw `m_pDevice->` calls outside the gfx layer;
   remaining `IDirect3D9*` only for caps/enumeration (`GfxApp.h`) and in tests.
+- Vanishing-frame observation (2026-12-30, parity sweep): one dx11 mid-run
+  capture (`sweep4_par11_run_mid.png`) showed the character, HUD and minimap
+  missing with terrain/sky at a steep downward pitch. Observed once;
+  not reproduced in a dedicated rerun (10/10 dx11 screen-copies and 10/10
+  dx11 in-game PrintScreens showed character+HUD during movement, dx9
+  control identical, `dx11_shader_errors.log` empty). Cause unconfirmed;
+  treat as a one-off capture artifact unless it recurs. Cloth-in-motion,
+  water and shadow parity remain unverified by matched pair (manual check
+  pending).
 
 ## 8. Explicitly untouched
 
