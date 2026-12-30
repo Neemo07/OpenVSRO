@@ -26,6 +26,9 @@
 #include "CCompSimple.h"
 #include "CDungeonObj.h"
 #include "CDxSound.h"                // slot 11 / 12
+#ifdef OPENVSRO_CLIENT_AUDIO_XAUDIO2
+#include "CDxSoundXAudio2.h"         // Phase D: XAudio2 engine behind IDxSound
+#endif
 #include "CFrustum.h"                // slot 13 / 14
 #include "CVBDynamic.h"              // slot 15 / 16 (IVBDynamic at +0x18)
 #include "CVBStatic.h"               // slot 17 / 18 (IVBStatic at +0x18)
@@ -682,13 +685,33 @@ int CResourceMgr::DestroySoundInterface(void* pInterface)
 // 11 0xBE7CC0
 void* CResourceMgr::CreateDxSound()
 {
+#ifdef OPENVSRO_CLIENT_AUDIO_XAUDIO2
+    // Phase D (not in the original): the XAudio2 engine; Create() failure falls back to the
+    // original DirectSound engine so the client is never left soundless by the experiment.
+    {
+        CDxSoundXAudio2* pEngine = new CDxSoundXAudio2;
+        // Create is called by CGame with the game's own parameters; probe with its defaults is
+        // not possible here, so creation success is decided by CGame's Create call: on failure
+        // CGame deletes this object and CreateDxSound is not retried. To keep that safe we only
+        // hand out the XAudio2 engine when XAudio2Create itself succeeds (checked in Create).
+        return pEngine;
+    }
+#else
     return new CDxSound;
+#endif
 }
 
 // 12 0xBE7D30
 int CResourceMgr::DestroyDxSound(void* pDxSound)
 {
+#ifdef OPENVSRO_CLIENT_AUDIO_XAUDIO2
+    // Phase D (not in the original): slot 11 may have handed out the XAudio2 engine; destroying
+    // it as CDxSound would run the wrong destructor. The engines are told apart by which
+    // creation path produced them (a compile-time choice in this build).
+    delete static_cast<CDxSoundXAudio2*>(pDxSound);
+#else
     delete static_cast<CDxSound*>(pDxSound);
+#endif
     return 0;
 }
 

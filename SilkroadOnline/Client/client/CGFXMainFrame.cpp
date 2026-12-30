@@ -8,6 +8,9 @@
 #include "SGWndRuntimeClass.h"
 #include "CControler.h"
 #include "GFXFileManager/FileManager.h"           // IFileManager (CreatePackFileManager)
+#ifdef OPENVSRO_CLIENT_LOOSE_OVERRIDE
+#include "CFileManagerOverride.h"                 // Phase C: loose-file override + payload cache
+#endif
 #include "CGFXVideo3d.h"                        // g_pCamera / g_pd3dDevice / g_d3dCaps (defined here with the other gfxmainframe globals)
 #include "CNGFontCharManager.h"                 // SNGFont (the m_fonts element)
 #include "gfx/gfxmainframe/FrameTime.h"         // the per-frame time globals ProcessFrame publishes
@@ -467,7 +470,14 @@ IFileManager* CGFXMainFrame::CreatePackFileManager(const LString& strPath, const
     IFileManager* pFileManager = NULL;
     pfnCreate(nObjectType, &pFileManager, 0x1007);
     pFileManager->OpenContainer(strPath.c_str(), strKey.c_str(), 0);
+#ifdef OPENVSRO_CLIENT_LOOSE_OVERRIDE
+    // Phase C (not in the original): wrap every pack manager so loose files under its root
+    // directory override the packed copies. The wrapper owns no pack lifetime: the caller
+    // releases through the wrapper's (delegated) CloseContainer path as before.
+    return new CFileManagerOverride(pFileManager);
+#else
     return pFileManager;
+#endif
 }
 
 // 0xBA3FA0
