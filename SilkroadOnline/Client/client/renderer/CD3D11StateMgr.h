@@ -141,6 +141,7 @@ private:
     CD3D11Surface* m_depth;
     CD3D11StateMgr* m_blitter;              // draws the copies, with states of its own
     ID3D11VertexShader* m_vertexShader;
+    ID3D11VertexShader* m_pointVertexShader; // point size above 1: no SV_ClipDistance, clip in TEXCOORD4
     ID3D11PixelShader* m_pixelShader;
     ID3DBlob* m_vertexCode;
     ID3D11Buffer* m_constants;

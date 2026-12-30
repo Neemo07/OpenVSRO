@@ -298,7 +298,7 @@ int main()
     g_second = MakeTexture(device9, device, D3DFMT_A8R8G8B8, 1);
     g_bump = MakeTexture(device9, device, D3DFMT_V8U8, 2);
 
-    struct Case { const char* name; void (*set)(Both&); DWORD operation; float points; };
+    struct Case { const char* name; void (*set)(Both&); DWORD operation; float points; bool clip; };
     const Case cases[] = {
         { "specular, directional", SpecularDirectional }, { "specular, point", SpecularPoint },
         { "specular, textured", SpecularTextured }, { "water bump", Water },
@@ -316,6 +316,7 @@ int main()
         { "dotproduct3", Operation, D3DTOP_DOTPRODUCT3 },
         { "clip plane", Clipped },
         { "points 2", NULL, 0, 2.0f }, { "points 7", NULL, 0, 7.0f }, { "points 1", NULL, 0, 1.0f },
+        { "points 2, clipped", NULL, 0, 2.0f, true }, { "points 7, clipped", NULL, 0, 7.0f, true },
     };
 
     D3DXMATRIX world, view, projection;
@@ -355,6 +356,13 @@ int main()
         d.Transform(D3DTS_VIEW, view);
         d.Transform(D3DTS_PROJECTION, projection);
         d.Fvf(kVertexFvf);
+        if (cases[n].clip)
+        {
+            const float plane[4] = { 0.7f, 0.5f, 0.1f, 0.6f };
+            device9->SetClipPlane(0, plane);
+            CHECK(SUCCEEDED(states.SetClipPlane(0, plane)));
+            d.Render(D3DRS_CLIPPLANEENABLE, 1);
+        }
         g_operation = cases[n].operation;
         if (cases[n].set)
         {

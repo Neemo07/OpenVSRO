@@ -140,7 +140,13 @@ struct O
     float3 uv1 : TEXCOORD1;
     float3 uv2 : TEXCOORD2;
     float2 fog : TEXCOORD3;
+#ifdef POINT_SPRITE
+    // An Intel driver drops the first geometry-shader draw when its output carries SV_ClipDistance;
+    // the point path carries the same plane in an ordinary interpolator and culls in the GS.
+    float clip : TEXCOORD4;
+#else
     float clip : SV_ClipDistance0;
+#endif
 };
 
 O VS(V v)
@@ -237,6 +243,10 @@ O VS(V v)
 [maxvertexcount(4)]
 void GS(point O input[1], inout TriangleStream<O> stream)
 {
+#ifdef POINT_SPRITE
+    if (input[0].clip < 0)
+        return;
+#endif
     float2 half = pointSize.x / viewport.zw * input[0].position.w;
     [unroll] for (uint i = 0; i < 4; ++i)
     {
@@ -451,7 +461,7 @@ float4 PS(P i) : SV_TARGET
 CD3D11StateMgr::CD3D11StateMgr()
     : m_device(NULL), m_context(NULL), m_target(NULL), m_depth(NULL), m_blitter(NULL), m_shader(NULL), m_registerBuffer(NULL),
       m_pointShader(NULL),
-      m_vertexShader(NULL),
+      m_vertexShader(NULL), m_pointVertexShader(NULL),
       m_pixelShader(NULL), m_vertexCode(NULL), m_constants(NULL), m_defaults(NULL), m_fanIndices(NULL),
       m_instanceBuffer(NULL), m_instanceOffset(0), m_instanceStride(0)
 {
@@ -483,7 +493,9 @@ HRESULT CD3D11StateMgr::Initialize(ID3D11Device* device, ID3D11DeviceContext* co
 
     ID3DBlob* pixelCode = NULL;
     ID3DBlob* pointCode = NULL;
+    ID3DBlob* pointVertexCode = NULL;
     ID3DBlob* errors = NULL;
+    const D3D_SHADER_MACRO pointMacro[] = { { "POINT_SPRITE", "1" }, { NULL, NULL } };
     HRESULT hr = D3DCompile(kShader, sizeof(kShader) - 1, "OpenVSRO.D3D11.FixedFunction", NULL, NULL,
                             "VS", "vs_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &m_vertexCode, &errors);
     if (FAILED(hr))
@@ -499,7 +511,16 @@ HRESULT CD3D11StateMgr::Initialize(ID3D11Device* device, ID3D11DeviceContext* co
     }
     if (SUCCEEDED(hr))
     {
-        hr = D3DCompile(kShader, sizeof(kShader) - 1, "OpenVSRO.D3D11.FixedFunction", NULL, NULL,
+        hr = D3DCompile(kShader, sizeof(kShader) - 1, "OpenVSRO.D3D11.FixedFunction", pointMacro, NULL,
+                        "VS", "vs_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &pointVertexCode, &errors);
+        if (FAILED(hr))
+            CD3D11Failure::Report("FixedFunction VS (points) compile", hr,
+                                  CD3D11Failure::BlobText(errors));
+        SafeRelease(errors);
+    }
+    if (SUCCEEDED(hr))
+    {
+        hr = D3DCompile(kShader, sizeof(kShader) - 1, "OpenVSRO.D3D11.FixedFunction", pointMacro, NULL,
                         "GS", "gs_4_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &pointCode, &errors);
         if (FAILED(hr))
             CD3D11Failure::Report("FixedFunction GS (points) compile", hr,
@@ -522,6 +543,13 @@ HRESULT CD3D11StateMgr::Initialize(ID3D11Device* device, ID3D11DeviceContext* co
     }
     if (SUCCEEDED(hr))
     {
+        hr = m_device->CreateVertexShader(pointVertexCode->GetBufferPointer(),
+                                          pointVertexCode->GetBufferSize(), NULL, &m_pointVertexShader);
+        if (FAILED(hr))
+            CD3D11Failure::Report("FixedFunction VS (points) create", hr, std::string());
+    }
+    if (SUCCEEDED(hr))
+    {
         hr = m_device->CreatePixelShader(pixelCode->GetBufferPointer(), pixelCode->GetBufferSize(),
                                          NULL, &m_pixelShader);
         if (FAILED(hr))
@@ -529,6 +557,7 @@ HRESULT CD3D11StateMgr::Initialize(ID3D11Device* device, ID3D11DeviceContext* co
     }
     SafeRelease(pixelCode);
     SafeRelease(pointCode);
+    SafeRelease(pointVertexCode);
 
     D3D11_BUFFER_DESC desc = {};
     desc.ByteWidth = (sizeof(Constants) + 15) & ~15u;
@@ -601,6 +630,7 @@ void CD3D11StateMgr::Shutdown()
     SafeRelease(m_defaults);
     SafeRelease(m_constants);
     SafeRelease(m_pixelShader);
+    SafeRelease(m_pointVertexShader);
     SafeRelease(m_vertexShader);
     SafeRelease(m_vertexCode);
     SafeRelease(m_context);
@@ -1546,7 +1576,10 @@ HRESULT CD3D11StateMgr::DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex, U
         return hr;
     m_context->IASetPrimitiveTopology(Topology(type));
     if (type == D3DPT_POINTLIST && AsFloat(m_renderState[D3DRS_POINTSIZE]) > 1.0f)
+    {
+        m_context->VSSetShader(m_pointVertexShader, NULL, 0);
         m_context->GSSetShader(m_pointShader, NULL, 0);
+    }
     BindStreams();
     if (type == D3DPT_TRIANGLEFAN)
     {
@@ -1571,7 +1604,10 @@ HRESULT CD3D11StateMgr::DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVert
         return hr;
     m_context->IASetPrimitiveTopology(Topology(type));
     if (type == D3DPT_POINTLIST && AsFloat(m_renderState[D3DRS_POINTSIZE]) > 1.0f)
+    {
+        m_context->VSSetShader(m_pointVertexShader, NULL, 0);
         m_context->GSSetShader(m_pointShader, NULL, 0);
+    }
     BindStreams();
     m_context->IASetIndexBuffer(m_indexBuffer,
                                 m_indexFormat == D3DFMT_INDEX32 ? DXGI_FORMAT_R32_UINT
