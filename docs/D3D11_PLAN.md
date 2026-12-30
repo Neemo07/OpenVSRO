@@ -285,6 +285,10 @@ throughout.
 - `points 2` GS alignment: 3 theories tried (inset, shift, rounded-size), all
   worse or neutral; reverted to baseline. In-game impact is star brightness at
   night only. Left as a known minor divergence.
+- GPU instancing (Phase E scoping): the state manager gained `DrawIndexedInstanced`
+  + an `INSTANCEOFFSET` element, but terrain blocks each own a distinct vertex
+  buffer (per-block heights), so instancing terrain needs a VB merge refactor
+  first. Deferred; the instanced draw path is ready for merged meshes.
 - Direct-device audit: zero raw `m_pDevice->` calls outside the gfx layer;
   remaining `IDirect3D9*` only for caps/enumeration (`GfxApp.h`) and in tests.
 

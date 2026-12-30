@@ -88,6 +88,7 @@ struct V
     float2 uv0 : TEXCOORD0;
     float2 uv1 : TEXCOORD1;
     float2 uv2 : TEXCOORD2;
+    float3 instanceOffset : INSTANCEOFFSET;   // Phase E: 0 unless the instanced layout is bound
 };
 // Texture coordinates carry their divisor in z (1 unless the stage is projected).
 struct P
@@ -131,7 +132,7 @@ O VS(V v)
     }
     else
     {
-        float4 inWorld = mul(float4(v.position.xyz, 1), world);
+        float4 inWorld = mul(float4(v.position.xyz + v.instanceOffset, 1), world);
         o.clip = dot(inWorld, clipPlane);
         float4 p = mul(inWorld, view);
         eye = p.xyz;
@@ -1037,9 +1038,11 @@ HRESULT CD3D11StateMgr::SetIndices(const CD3D11Buffer* buffer)
 
 ID3D11InputLayout* CD3D11StateMgr::InputLayout(DWORD* flags)
 {
-    const std::string key = m_declarationCount
-        ? std::string(reinterpret_cast<const char*>(m_declaration), m_declarationCount * sizeof(*m_declaration))
-        : std::string(reinterpret_cast<const char*>(&m_fvf), sizeof(m_fvf));
+    // Phase E: an instanced layout is a different key (extra INSTANCEOFFSET element).
+    const std::string key = (m_instanceBuffer ? std::string("inst:") : std::string()) +
+        (m_declarationCount
+            ? std::string(reinterpret_cast<const char*>(m_declaration), m_declarationCount * sizeof(*m_declaration))
+            : std::string(reinterpret_cast<const char*>(&m_fvf), sizeof(m_fvf)));
     std::map<std::string, Layout>::iterator it = m_layouts.find(key);
     if (it != m_layouts.end())
     {
@@ -1121,8 +1124,17 @@ ID3D11InputLayout* CD3D11StateMgr::InputLayout(DWORD* flags)
         }
     }
 
+    // Phase E: append the instance offset element (slot 2, step rate 1) when instancing.
+    D3D11_INPUT_ELEMENT_DESC all[7];
+    memcpy(all, elements, sizeof(elements));
+    UINT elementCount = ARRAYSIZE(elements);
+    if (m_instanceBuffer)
+    {
+        all[elementCount++] = { "INSTANCEOFFSET", 0, DXGI_FORMAT_R32G32B32_FLOAT, 2, 0,
+                                D3D11_INPUT_PER_INSTANCE_DATA, 1 };
+    }
     Layout layout = { NULL, found };
-    if (FAILED(m_device->CreateInputLayout(elements, ARRAYSIZE(elements), m_vertexCode->GetBufferPointer(),
+    if (FAILED(m_device->CreateInputLayout(all, elementCount, m_vertexCode->GetBufferPointer(),
                                            m_vertexCode->GetBufferSize(), &layout.layout)))
         return NULL;
     m_layouts[key] = layout;
@@ -1385,6 +1397,43 @@ HRESULT CD3D11StateMgr::Apply()
 void CD3D11StateMgr::BindStreams()
 {
     m_context->IASetVertexBuffers(0, kStreams, m_stream, m_streamStride, m_streamOffset);
+    if (m_instanceBuffer)
+    {
+        ID3D11Buffer* buffer = m_instanceBuffer;
+        UINT stride = m_instanceStride, offset = m_instanceOffset;
+        m_context->IASetVertexBuffers(2, 1, &buffer, &stride, &offset);
+    }
+}
+
+void CD3D11StateMgr::SetInstanceStream(const CD3D11Buffer* buffer, UINT offset, UINT stride)
+{
+    if (m_instanceBuffer)
+        m_instanceBuffer->Release();
+    m_instanceBuffer = buffer ? const_cast<ID3D11Buffer*>(buffer->Resource()) : NULL;
+    if (m_instanceBuffer)
+        m_instanceBuffer->AddRef();
+    m_instanceOffset = offset;
+    m_instanceStride = stride;
+}
+
+HRESULT CD3D11StateMgr::DrawIndexedInstanced(D3DPRIMITIVETYPE type, UINT startIndex,
+                                             UINT primitiveCount, UINT instanceCount)
+{
+    if (type == D3DPT_TRIANGLEFAN || !m_instanceBuffer || !instanceCount)
+        return E_INVALIDARG;
+    const UINT count = VertexCount(type, primitiveCount);
+    if (!m_stream[0] || !m_indexBuffer || !count)
+        return E_INVALIDARG;
+    HRESULT hr = Apply();
+    if (FAILED(hr))
+        return hr;
+    m_context->IASetPrimitiveTopology(Topology(type));
+    BindStreams();
+    m_context->IASetIndexBuffer(m_indexBuffer,
+                                m_indexFormat == D3DFMT_INDEX32 ? DXGI_FORMAT_R32_UINT
+                                                                : DXGI_FORMAT_R16_UINT, 0);
+    m_context->DrawIndexedInstanced(count, instanceCount, startIndex, 0, 0);
+    return S_OK;
 }
 
 HRESULT CD3D11StateMgr::Append(Stream& stream, const void* data, UINT bytes, UINT* offset)

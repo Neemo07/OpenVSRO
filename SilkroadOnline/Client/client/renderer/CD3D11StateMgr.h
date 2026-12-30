@@ -93,6 +93,12 @@ public:
     HRESULT SetStreamSource(UINT stream, const CD3D11Buffer* buffer, UINT offset, UINT stride);
     HRESULT SetIndices(const CD3D11Buffer* buffer);
 
+    // Phase E (not in the original): instanced draw. stream 1 must be bound per-vertex with
+    // step rate 1 (the instance offsets); the caller owns both buffers.
+    HRESULT DrawIndexedInstanced(D3DPRIMITIVETYPE type, UINT startIndex, UINT primitiveCount,
+                                 UINT instanceCount);
+    void SetInstanceStream(const CD3D11Buffer* buffer, UINT offset, UINT stride);
+
     HRESULT DrawPrimitive(D3DPRIMITIVETYPE type, UINT startVertex, UINT primitiveCount);
     HRESULT DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT baseVertex, UINT minIndex, UINT vertexCount,
                                  UINT startIndex, UINT primitiveCount);
@@ -166,6 +172,9 @@ private:
     UINT m_streamOffset[kStreams], m_streamStride[kStreams];
     ID3D11Buffer* m_indexBuffer;
     D3DFORMAT m_indexFormat;
+    // Phase E instancing: stream 1 carries per-instance block offsets (step rate 1).
+    ID3D11Buffer* m_instanceBuffer;
+    UINT m_instanceOffset, m_instanceStride;
 
     struct Layout
     {
