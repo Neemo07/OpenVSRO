@@ -821,6 +821,19 @@ void CD3D11StateMgr::SetViewport(const D3DVIEWPORT9& viewport)
 
 void CD3D11StateMgr::Clear(DWORD flags, D3DCOLOR color, float z, DWORD stencil)
 {
+    // Not in the original (dx11): D3D9 clears only the viewport (or the given rects); D3D11
+    // clears the whole target. Restrict to the viewport with a scissor so sub-viewport clears
+    // (e.g. the shadow-map 94x94 with its 1,1 viewport) match.
+    const bool fullTarget = !m_viewport.Width && !m_viewport.Height;
+    D3D11_RECT scissor = {};
+    if (!fullTarget)
+    {
+        scissor.left = static_cast<LONG>(m_viewport.X);
+        scissor.top = static_cast<LONG>(m_viewport.Y);
+        scissor.right = static_cast<LONG>(m_viewport.X + m_viewport.Width);
+        scissor.bottom = static_cast<LONG>(m_viewport.Y + m_viewport.Height);
+        m_context->RSSetScissorRects(1, &scissor);
+    }
     if ((flags & D3DCLEAR_TARGET) && m_target)
     {
         float rgba[4];
@@ -831,6 +844,12 @@ void CD3D11StateMgr::Clear(DWORD flags, D3DCOLOR color, float z, DWORD stencil)
                             ((flags & D3DCLEAR_STENCIL) ? D3D11_CLEAR_STENCIL : 0);
     if (depthFlags && m_depth)
         m_context->ClearDepthStencilView(m_depth->DepthStencil(), depthFlags, z, static_cast<UINT8>(stencil));
+    if (!fullTarget)
+    {
+        // The scissor is not part of the cached state; drop it so later draws are unaffected.
+        const D3D11_RECT none = { LONG_MIN, LONG_MIN, LONG_MAX, LONG_MAX };
+        m_context->RSSetScissorRects(1, &none);
+    }
 }
 
 HRESULT CD3D11StateMgr::SetRenderState(D3DRENDERSTATETYPE state, DWORD value)
