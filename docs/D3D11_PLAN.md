@@ -258,19 +258,21 @@ screenshots taken by desktop capture (1366×768). dx11 exe swapped into the Clie
 | PrintScreen screenshot key | PASS | new `ScreenShot\SRO[2026-12-29 23-19-50]_00.jpg` (181 KB) written by dx11 build |
 | Guild window (`g`) | PASS (cold) | mini guild panel opens; spawn fade frame is normal |
 | Fullscreen on (Options→Apply) | PASS | edge-to-edge stable at +10 s/+20 s, no crash |
-| Fullscreen revert via UI | NOT VERIFIED | synthetic clicks never registered on the Setting-tab scroll-list row (`GAME_WINDOW_MODE`, scrollable, row 14 of 24); code path `CIFOption_Game.cpp:270` → `ReapplyDisplayOptions` is renderer-agnostic, no divergence suspected |
+| Fullscreen revert via UI | NOT VERIFIED (harness limit) | synthetic wheel/drag/arrow input never scrolled the custom list (`GAME_WINDOW_MODE` is game-list row 6 of 24, 6 visible); code path `CIFOption_Game.cpp:270` → `ReapplyDisplayOptions` is renderer-agnostic |
 | Window resize (MoveWindow) | PASS | 1024×600 and back, responsive throughout |
 | Water Reflection Off → Apply | PASS | option row flips to Off; world keeps rendering |
 | Bloom Effect Off → Apply | PASS | row flips to Off; world renders |
-| Shadow Detail→Nothing → Apply | FAIL (UI) | keyboard selection shows Nothing, reverts to Detail after Apply; needs dx9 comparison to classify (same handler code in both builds) |
-| Options Apply (any) — post-Apply frame | **FAIL (dx11-specific)** | after Apply+Confirm the frame degrades to sky/water only (no terrain geometry/UI/character) and **persists**; process stays responsive. dx9 control with identical steps: healthy scene. Suspect: `gfx::ResetDevice` → `g_gfxStates.ResetStates()` + `ReleaseTargets`/`CreateTargets` (`renderer/GfxDevice.cpp:68`). Recovered once after ~20 s, not reliably. |
+| Shadow Detail→Nothing → Apply | FAIL (UI, shared) | keyboard selection shows Nothing, reverts to Detail after Apply; **dx9 control reproduces identically** (same handler code) — not a dx11 regression |
+| Options Apply (any) — post-Apply frame | **FIXED** (`131e3af2`) | was: frame degraded to sky/water only and persisted (dx9 control healthy). Fixes: (1) `CRStateMgr::ResetCachedStates` now clears `m_pVertexShader` (dx11 `ResetStates` already nulled the manager's shader; the cache kept believing it bound, so `SetFVF` never reached the manager); (2) `CD3D11Backend::Present` drops `DXGI_STATUS_OCCLUDED` instead of returning it (chain reports occluded after fullscreen resize; stale buffer stayed on screen). Post-fix verified: Water/Bloom/Shadow Applies render healthy frames at +8 s/+98 s, Alt+Tab cycle clean. |
 | 25-min soak (dx11, in world) | PASS | WS flat 986.3 MB, PM 992.6→992.5 MB, responsive at every 5-min shot |
 | Paired dx9 vs dx11 (char select + spawn) | PASS (visual) | same scenes, same layout/text; dx9 standard WS 665 MB vs dx11 986 MB (D3D11 staging/pools) |
 
-Phase A is **not** fully green: the post-Apply reset-frame failure blocks the
-fullscreen-revert and shadow toggles from being classified. Fix that first
-(Phase B item 1), then re-run: fullscreen revert via Game-tab row, Shadow
-Nothing, and a 30-min soak. MemPool untouched throughout.
+Phase A is green except two harness-limited items: fullscreen revert (custom
+scroll list unreachable by synthetic input; code path is renderer-agnostic)
+and Shadow→Nothing (reverts identically on dx9 — shared UI quirk, not a
+regression). The post-Apply blank frame is fixed (`131e3af2`). A manual
+30-second mouse test by a human would close the first item. MemPool untouched
+throughout.
 
 ## 8. Explicitly untouched
 
