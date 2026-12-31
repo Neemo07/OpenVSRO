@@ -1284,6 +1284,46 @@ void SWorld::EndTerrainColorPass()
     g_RStateMgr.SetStreamSource(0, NULL, 0, 0);
 }
 
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+namespace
+{
+    // Phase 2 (dx11): terrain layers are built under a per-frame time budget in PrepareVisibleBlocks
+    // instead of all in one frame. A block whose target layer is not built yet draws with any layer
+    // it still has; its stale finer layers are released once the target layer exists.
+    const double kTerrainLayerBudgetMs = 4.0;
+
+    double TerrainBudgetNowMs()
+    {
+        static LARGE_INTEGER liFreq = {};
+        if ( !liFreq.QuadPart )
+            QueryPerformanceFrequency(&liFreq);
+        LARGE_INTEGER liNow;
+        QueryPerformanceCounter(&liNow);
+        return (double)liNow.QuadPart * 1000.0 / (double)liFreq.QuadPart;
+    }
+
+    SLOD* ResolveTerrainDrawLayer(SBlockCache* pBlock, BYTE* pbyLayer)
+    {
+        SLOD* pLayer = pBlock->apLayer[pBlock->byLayer];
+        if ( pLayer && pLayer->pIndexBuffer )
+        {
+            *pbyLayer = pBlock->byLayer;
+            return pLayer;
+        }
+        for ( int nLayer = 0; nLayer < SBlockCache::kLayerCount; ++nLayer )
+        {
+            pLayer = pBlock->apLayer[nLayer];
+            if ( pLayer && pLayer->pIndexBuffer )
+            {
+                *pbyLayer = (BYTE)nLayer;
+                return pLayer;
+            }
+        }
+        return NULL;
+    }
+}
+#endif
+
 // 0xA1FDB0
 void SWorld::RenderTerrainPasses()
 {
@@ -1304,14 +1344,19 @@ void SWorld::RenderTerrainPasses()
             SBlockCache* pBlock = m_ppSortedBlocks[i];
             if ( !pBlock->bHorizonTested || (pBlock->mapData.byFlags & SBlockMapData::FLAG_NO_TERRAIN) )
                 continue;
+            BYTE byLayer = pBlock->byLayer;
+            SLOD* pLayer = pBlock->apLayer[byLayer];
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+            pLayer = ResolveTerrainDrawLayer(pBlock, &byLayer);
+            if ( !pLayer )
+                continue;
+#endif
             m_matTerrainWorld._41 = pBlock->vPosition.x;
             m_matTerrainWorld._42 = pBlock->vPosition.y;
             m_matTerrainWorld._43 = pBlock->vPosition.z;
             g_pCamera->SetTransform(D3DTS_WORLD, &m_matTerrainWorld);
             g_RStateMgr.SetStreamSource(0, pBlock->pVertexBuffer->GetVertexBuffer(), 0,
                                                    sizeof(SBlockGridVertex));
-            BYTE byLayer = pBlock->byLayer;
-            SLOD* pLayer = pBlock->apLayer[byLayer];
             g_RStateMgr.SetIndices(pLayer->pIndexBuffer->GetIndexBuffer());
             g_RStateMgr.SetTexture(0, pLayer->pAlphaAtlas);
             for ( int nTile = 0; nTile < pLayer->nTiles; ++nTile )
@@ -1348,6 +1393,10 @@ void SWorld::RenderTerrainPasses()
                 if ( !pBlock->bHorizonTested || (pBlock->mapData.byFlags & SBlockMapData::FLAG_NO_TERRAIN) )
                     continue;
                 BYTE byLayer = pBlock->byLayer;
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+                if ( !ResolveTerrainDrawLayer(pBlock, &byLayer) )
+                    continue;
+#endif
                 g_RStateMgr.SetIndices(m_apIndexBuffer[byLayer]->GetIndexBuffer());
                 g_RStateMgr.SetStreamSource(0, pBlock->pVertexBuffer->GetVertexBuffer(), 0,
                                                        sizeof(SBlockGridVertex));
@@ -6169,12 +6218,47 @@ void SWorld::PrepareVisibleBlocks()
           pNode = fast_set<DWORD_PTR>::Next(pNode) )
         reinterpret_cast<SRegionCache*>(pNode->key)->LoadTerrainTexture(m_dwObjectContext);
 
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+    const double tLayerBudgetStart = TerrainBudgetNowMs();
+    for ( int i = 0; i < m_nTerrainBlocks; ++i )
+    {
+        SBlockCache* pBlock = m_ppSortedBlocks[i];
+        if ( !pBlock->apLayer[pBlock->byLayer] )
+        {
+            pBlock->BuildTerrainLayer(pBlock->byLayer);
+            if ( TerrainBudgetNowMs() - tLayerBudgetStart >= kTerrainLayerBudgetMs )
+                break;
+        }
+    }
+    // The stale finer layers: released once the target layer exists (a block still waiting for its
+    // target layer keeps them to draw with); blocks beyond the terrain range release them at once.
+    // Also under the budget: a stale layer left for a frame stays as a fallback.
+    bool bReleased = false;
+    for ( int i = 0; i < m_nSortedBlocks; ++i )
+    {
+        SBlockCache* pBlock = m_ppSortedBlocks[i];
+        SLOD* pTarget = pBlock->apLayer[pBlock->byLayer];
+        if ( i < m_nTerrainBlocks && (!pTarget || !pTarget->pIndexBuffer) )
+            continue;
+        for ( int nLayer = 0; nLayer < pBlock->byLayer; ++nLayer )
+        {
+            if ( pBlock->apLayer[nLayer] )
+            {
+                pBlock->ReleaseTerrainLayer(nLayer);
+                bReleased = true;
+            }
+        }
+        if ( bReleased && TerrainBudgetNowMs() - tLayerBudgetStart >= kTerrainLayerBudgetMs )
+            break;
+    }
+#else
     for ( int i = 0; i < m_nTerrainBlocks; ++i )
     {
         SBlockCache* pBlock = m_ppSortedBlocks[i];
         if ( !pBlock->apLayer[pBlock->byLayer] )
             pBlock->BuildTerrainLayer(pBlock->byLayer);
     }
+#endif
     for ( int i = 0; i < 10 && i < m_nSortedBlocks; ++i )
         m_ppSortedBlocks[i]->PrepareNearObjects();
     for ( int i = 0; i < m_nObjectBlocks && i < m_nSortedBlocks; ++i )
@@ -6309,13 +6393,28 @@ void SWorld::CollectVisibleWorldBlocks(float fX, float fY, float fZ)
             pBlock->byLayer = (nDistance2 > 39) ? ((nDistance2 > 81) ? 3 : 2) : 1;
         else
             pBlock->byLayer = 0;
+#ifndef OPENVSRO_CLIENT_RENDERER_DX11
         for ( int nLayer = 0; nLayer < pBlock->byLayer; ++nLayer )
         {
             if ( pBlock->apLayer[nLayer] )
                 pBlock->ReleaseTerrainLayer(nLayer);
         }
+#endif
         if ( pFrustum->IntersectsAxisAlignedBox(pBlock->GetWorldAabb()) )
+        {
             s_mapBlocksByDistance.InsertKey((DWORD)nDistance2)->value = pBlock;
+        }
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+        else
+        {
+            // Not drawn this frame: no need to keep its stale finer layers for a fallback.
+            for ( int nLayer = 0; nLayer < pBlock->byLayer; ++nLayer )
+            {
+                if ( pBlock->apLayer[nLayer] )
+                    pBlock->ReleaseTerrainLayer(nLayer);
+            }
+        }
+#endif
     }
 
     // Nearest first: the horizon quads, then the edges stitched to the neighbours' layers.
