@@ -219,6 +219,27 @@ namespace
         }
     }
 
+    // A scratch target for DecodeBlocks, which writes every texel. One buffer is kept per thread:
+    // a fresh vector per texture would zero-fill every byte and return its pages on destruction.
+    DWORD* DecodeBuffer(size_t count)
+    {
+        struct Scratch
+        {
+            DWORD* data;
+            size_t capacity;
+            Scratch() : data(NULL), capacity(0) {}
+            ~Scratch() { free(data); }
+        };
+        thread_local Scratch scratch;
+        if (count > scratch.capacity)
+        {
+            free(scratch.data);
+            scratch.data = static_cast<DWORD*>(malloc(count * sizeof(DWORD)));
+            scratch.capacity = scratch.data ? count : 0;
+        }
+        return scratch.data;
+    }
+
     // The next mip level of a 32-bit image: each texel the average of the four above (an odd side
     // repeats its last row or column).
     DWORD* HalfSize(const DWORD* image, UINT width, UINT height)
@@ -502,10 +523,13 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
     {
         if (static_cast<size_t>((width + 3) / 4) * ((height + 3) / 4) * blockBytes > left)
             return NULL;
-        decoded.resize(static_cast<size_t>(width) * height);
-        DecodeBlocks(source, format, width, height, &decoded[0]);
-        source = reinterpret_cast<const BYTE*>(&decoded[0]);
-        left = decoded.size() * 4;
+        const size_t count = static_cast<size_t>(width) * height;
+        DWORD* pixels = DecodeBuffer(count);
+        if (!pixels)
+            return NULL;
+        DecodeBlocks(source, format, width, height, pixels);
+        source = reinterpret_cast<const BYTE*>(pixels);
+        left = count * 4;
         format = D3DFMT_A8R8G8B8;
         MapFormat(format, &dxgi, &blockSide, &blockBytes);
     }

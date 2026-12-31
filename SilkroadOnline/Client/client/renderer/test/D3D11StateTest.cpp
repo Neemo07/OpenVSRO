@@ -510,6 +510,32 @@ static void CheckTextures(CD3D11StateMgr& states)
         dxt5Tex->Release();
     }
 
+    // A 16 x 16 DXT1 chain after the 8 x 8 ones grows the shared decode buffer; every block is
+    // opaque red with index 0 selected for all texels.
+    DWORD dxtGrow[32 + 32] = { 0x20534444, 124, 0, 16, 16 };
+    dxtGrow[1 + 19] = 4;
+    dxtGrow[1 + 20] = D3DFMT_DXT1;
+    for (int block = 0; block < 16; ++block)
+    {
+        dxtGrow[32 + 2 * block] = 0x0000f800;           // c0 red, c1 black (4-colour mode)
+        dxtGrow[32 + 2 * block + 1] = 0;
+    }
+    CD3D11Texture* grown = CD3D11Texture::CreateFromDDS(g_device, dxtGrow, sizeof(dxtGrow), true);
+    CHECK(grown != NULL && grown->Format() == D3DFMT_A8R8G8B8);
+    if (grown)
+    {
+        D3DLOCKED_RECT locked;
+        CHECK(SUCCEEDED(grown->Lock(&locked, NULL)));
+        const DWORD* row = reinterpret_cast<const DWORD*>(locked.pBits);
+        CHECK(row[0] == 0xffff0000);
+        CHECK(row[15] == 0xffff0000);
+        row = reinterpret_cast<const DWORD*>(static_cast<const BYTE*>(locked.pBits) + 15 * locked.Pitch);
+        CHECK(row[0] == 0xffff0000);
+        CHECK(row[15] == 0xffff0000);
+        grown->Unlock();
+        grown->Release();
+    }
+
     // A 2 x 2 R5G6B5 image expands to X8R8G8B8 with Channel()'s rounding (5-bit 3 = 25, 6-bit 15 =
     // 61, not bit replication's 24 and 60).
     DWORD rgb16[32 + 2] = { 0x20534444, 124, 0, 2, 2 };
