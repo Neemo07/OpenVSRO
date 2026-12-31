@@ -251,7 +251,7 @@ screenshots taken by desktop capture (1366×768). dx11 exe swapped into the Clie
 |---|---|---|
 | dx9 build still links | PASS | `build.cmd client` LINK ok (9,925,632 B) |
 | dx11 build links, imports D3D11 | PASS | `build\dx11\bin\sro_client.exe`; dumpbin: `D3D11CreateDeviceAndSwapChain`, `D3DCompile` |
-| Renderer/State/Effects standalone tests | PASS (23/24) | RendererTest + StateTest exit 0; EffectsTest only `points 2` differs (GS quad alignment) |
+| Renderer/State/Effects standalone tests | PASS | RendererTest + StateTest exit 0; EffectsTest 26/26 (re-run 2026-12-31, incl. `points 2`, `points 7`, clipped) |
 | Login → char select → Jangan world | PASS | screenshots: login scene, skinned model+weapon, terrain/NPC/fire/minimap/text match dx9 |
 | Movement (click-to-move) | PASS | gate→Grassland, coords X6420→6418 |
 | ESC system menu + Options dialog | PASS | Video tab renders; dropdowns operate |
@@ -282,9 +282,14 @@ throughout.
   layout, text); 27% pixels differ >16, dominated by idle-animation phase and
   time-of-day sky drift between runs — pixel-exact pairing across separate
   sessions isn't achievable. No renderer-attributable divergence found.
-- `points 2` GS alignment: 3 theories tried (inset, shift, rounded-size), all
-  worse or neutral; reverted to baseline. In-game impact is star brightness at
-  night only. Left as a known minor divergence.
+- `points 2` GS alignment: FIXED (`0c2a287d`, 2026-12-31). Earlier attempts
+  (inset, shift, rounded-size) were reverted; the cause was the Intel driver
+  dropping the first geometry-shader point draw when GS output carries
+  `SV_ClipDistance0`. A separate `POINT_SPRITE` VS/GS pair now carries the clip
+  value in `TEXCOORD4` and culls clipped points in the GS (`D3DRS_POINTSIZE > 1`).
+  `D3D11EffectsTest` 26/26 (adds `points 2, clipped` / `points 7, clipped`);
+  in-world night captures at Lake Forest show the star field in dx11 and dx9,
+  `dx11_shader_errors.log` absent.
 - GPU instancing (Phase E scoping): the state manager gained `DrawIndexedInstanced`
   + an `INSTANCEOFFSET` element, but terrain blocks each own a distinct vertex
   buffer (per-block heights), so instancing terrain needs a VB merge refactor
@@ -299,13 +304,65 @@ throughout.
   remaining `IDirect3D9*` only for caps/enumeration (`GfxApp.h`) and in tests.
 - Vanishing-frame observation (2026-12-30, parity sweep): one dx11 mid-run
   capture (`sweep4_par11_run_mid.png`) showed the character, HUD and minimap
-  missing with terrain/sky at a steep downward pitch. Observed once;
-  not reproduced in a dedicated rerun (10/10 dx11 screen-copies and 10/10
-  dx11 in-game PrintScreens showed character+HUD during movement, dx9
-  control identical, `dx11_shader_errors.log` empty). Cause unconfirmed;
-  treat as a one-off capture artifact unless it recurs. Cloth-in-motion,
-  water and shadow parity: verified by matched pair + manual check
-  (2026-12-30, cloth swing, lake edge and cast shadows all pass).
+  missing with terrain/sky present. Follow-up 2026-12-31 classified this class
+  as a GDI capture-path artifact, not a presented-frame fault (see Phase 1
+  closeout below). Cloth-in-motion, water and shadow parity: verified by
+  matched pair + manual check (2026-12-30, cloth swing, lake edge and cast
+  shadows all pass); matched-time-of-day re-check still open.
+
+### Phase 1 parity closeout (2026-12-31)
+
+- **`points 2` point-sprite path**: fixed in `0c2a287d` (see Phase B above).
+  Unit tests re-run 2026-12-31: `D3D11RendererTest`, `D3D11StateTest` exit 0;
+  `D3D11EffectsTest` 26 cases, 0 failures (incl. `points 2, clipped`,
+  `points 7, clipped`). In-world night run (Lake Forest, dx11 and dx9): stars
+  visible in both, clients responsive, `dx11_shader_errors.log` absent.
+- **dx11 world-only GDI captures**: classified as capture-path artifact; no
+  renderer change:
+  - Clean dx11 idle run: 22/246 desktop `CopyFromScreen` probes were partial
+    (sky + fog, or sky + terrain; no objects/character/HUD; gold-HUD pixel
+    count 0 vs 707 complete). All 20 in-game PrintScreen JPGs were complete
+    (gold 239–240) and all 20 desktop probes during that phase were complete.
+  - Dual-method dx11 run (102 probes): 8 `CopyFromScreen` partial, 4
+    `PrintWindow(hwnd, hdc, 2)` partial, 8/102 methods disagreed, 2/102 both
+    partial; adjacent probes complete.
+  - Concurrent DXGI Desktop Duplication (15 s, overlapping 83 GDI probes):
+    dx11 281 frames, 280 complete, 1 black first frame at t=46 ms; those 83
+    GDI probes had 9 partial reads (7 CopyFromScreen, 2 PrintWindow, none
+    both). Standalone dx11 DD: 325 frames / 324 complete / same first-frame
+    black. dx9 control: DD 518 frames / 517 complete / first-frame black;
+    0/79 GDI partial reads.
+  - Reading: GDI screen reads on the dx11 swapchain can sample a partially
+    rendered surface; the duplicated (composited/presented) frame and the
+    in-game PrintScreen backbuffer stayed complete throughout. The exact
+    runtime/driver race is not proven. The earlier one-off sighting is
+    consistent with the same artifact class.
+  - Watch protocol: use in-game PrintScreen or DXGI Desktop Duplication as
+    authoritative captures on dx11; discard isolated GDI partial reads; only
+    escalate if a user reports a visible partial frame or DD/PrintScreen
+    records one (keep `dx11_shader_errors.log` and a DD frame).
+- **Open parity items (harness-limited / user testing needed):**
+  - *Fullscreen revert via Options → Game → Window Mode*: not verified in the
+    harness. The Game list is a custom scroll control; synthetic wheel, drag
+    and arrow input never reached row 6 of 24 (`GAME_WINDOW_MODE`). Shared path
+    `CIFOption_Game::ApplySettings` → `ReapplyDisplayOptions(0)`
+    (`CIFOption_Game.cpp:270`) is renderer-agnostic. Needs a human pass on dx11
+    (dx9 as control): in world → Options → Game tab → scroll to Window Mode →
+    toggle → Apply → confirm the window mode changes and the world keeps
+    rendering; toggle back.
+  - *Shadow Detail → Nothing → Apply*: selection shows Nothing, reverts to
+    Detail after Apply; dx9 control reproduces identically (shared handler).
+    A fix would change dx9 UI behaviour too; left unchanged pending approval.
+  - *Water / cloth / shadow matched-time-of-day re-check*: 2026-12-30 manual
+    check passed. Back-to-back spawn captures at Lake Forest (X:6672 Y:479,
+    dx11 02:01:49 and dx9 02:03:16, ~1.5 min apart) show lake, character and
+    glow at the same spot/camera in both builds. Cloth-in-motion and cast
+    shadow decals at matched time of day still need a human side-by-side
+    (bright day, moving cape, tree/player shadows).
+  - *Inventory interactions*: parity sweep covered inventory rendering; item
+    click/tooltip/drag interactions were not exercised by the harness. A quick
+    human click-through in both builds is needed.
+  - *Dungeon*: not re-captured in this Phase 1 pass (no scripted route).
 
 ## 8. Explicitly untouched
 
