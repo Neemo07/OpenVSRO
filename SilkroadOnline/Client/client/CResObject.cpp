@@ -968,7 +968,11 @@ BOOL CResObject::BuildMeshBatches(CRTBranch* pBranch, MeshBatchVector& vecBatche
     PrimitiveVector& vecMeshes = m_avecPrimitives[PRIMLIST_MESH];
     for (int nMaterial = 0; nMaterial < nMaterials; ++nMaterial)
     {
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+        MtlMeshDataBatch* pBatch = new MtlMeshDataBatch;
+#else
         MtlMeshDataBatch* pBatch = g_poolMtlMeshDataBatch.New();
+#endif
         vecBatches[nMaterial] = pBatch;
 
         int nMesh = 0;
@@ -1002,7 +1006,11 @@ BOOL CResObject::BuildLightmapBatches(MeshBatchVector& vecBatches, BOOL bLod)
     PrimitiveVector& vecMeshes = m_avecPrimitives[PRIMLIST_MESH];
     for (int nMaterial = 0; nMaterial < nMaterials; ++nMaterial)
     {
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+        MtlMeshDataBatch* pBatch = new MtlMeshDataBatch;
+#else
         MtlMeshDataBatch* pBatch = g_poolMtlMeshDataBatch.New();
+#endif
         vecBatches[nMaterial] = pBatch;
 
         int nMesh = 0;
@@ -1100,9 +1108,21 @@ BOOL CResObject::BuildRenderBuffers(CRTBranch* pBranch, BOOL bForce)
     }
 
     for (MeshBatchVector::iterator it = vecMeshBatches.begin(); it != vecMeshBatches.end(); ++it)
+    {
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+        delete *it;
+#else
         g_poolMtlMeshDataBatch.Delete(*it);
+#endif
+    }
     for (MeshBatchVector::iterator it = vecLightmapBatches.begin(); it != vecLightmapBatches.end(); ++it)
+    {
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+        delete *it;
+#else
         g_poolMtlMeshDataBatch.Delete(*it);
+#endif
+    }
     return bOk;
 }
 
