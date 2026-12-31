@@ -813,18 +813,83 @@ throughout.
   `dx11_shader_errors.log`. Clean dx9 build hash `74D80B5B...` completed the
   route markers at 16:20-16:21; restored installed client hash
   `DF2862122551F79556A6F0404EABFEFF9A8FD27ABCA34EE93ED80B008B735C3F`.
+- **Profiling round 15 (`BuildRenderBuffers` object render-buffer build
+  and static buffer allocation; temporary dx11-only `Dx11BufProf.h` and
+  timers in `CResObject.cpp`, `MeshDataBlock.cpp`, `MtlMeshDataBatch.cpp`,
+  `CIBStatic.h`, `CD3D11Buffer.cpp`, `SWorld.cpp`, removed before the code
+  commit):** per-AREA route logs (14 AREA calls each, including the empty
+  `5EA9` re-entry). Run `bufprof15` (`957AC926...`): `brb` 229.95 ms
+  (`fill` 22.62, `fdl` 100.08 incl. `conv` 88.86, `rib` 8.63, `mb+lmb`
+  207.91); `buf` 74.02 ms / 20,091 static buffers (`calloc` 61.21 ms,
+  ~158.8 MB). Run `bufprof15b` (`C15E8B19...`): `brb` 235.21 ms, split
+  `mbLoop` 193.70, `lmbLoop` 19.29, `fill` 21.58 (nested), `rib` 8.13;
+  `addMesh` 171.11 ms / 3431 meshes = `pre` 59.21 + `fdl` 110.10
+  (`fdlConvert` 73.73, `fdlLod` 10.08, weighted `remap` 23.38 / 98 calls;
+  simple/alternative remap 0) + `push` 1.23. Inside `convert` 73.38 ms:
+  `skLoop` 10.03 (22,795 skinned verts), `meshLoop` 49.78 (1,115,049
+  verts), `lmLoop` 5.83 (99,489 verts), `idx` 7.24 (736,000 tris);
+  `BuildSkinnedVertex` 20.35 ms / 38,257 calls (`findSock` 11.14,
+  `findBone` 3.21, palette 0.93). `buf` 67.93 ms / 20,196 static buffers:
+  `calloc` 58.11 ms (~160 MB), small new/context/lock costs. Nested timers
+  overlap and the static-buffer counters cover every `CD3D11Buffer`
+  created in the AREA window, dominated by terrain block buffers, not just
+  object render buffers.
+- **Fine split `bufprof15c` (`149A187E...`):** `brb` 201.61 ms
+  (`mbLoop` 164.64, `lmbLoop` 18.59, `fill` 17.70, `rib` 7.21, `fdl`
+  91.94); `addMesh` 147.22 ms, `pre` 53.72 ms split into `blockNew` 23.52
+  / 3229 calls, `faceNew` 28.85 / 3350, `find` 0.19, `blockPush` 0.56,
+  `canAdd` ~0 (35 calls, 0 overflow-path name scans). The two pool `New`
+  calls were 97% of `pre`. Code read (`AllocPool.cpp`): `CAllocPool::Grow`
+  allocates and free-links a full 1000-item block, `PushFree` frees all
+  blocks when the last item is returned, so every short-lived material
+  batch re-grows and frees full blocks for both `g_poolMeshDataBlock` and
+  `g_poolFaceDataBlock`.
+- **Optimization `cb3b5378` (dx11 only):** `MtlMeshDataBatch`,
+  `MeshDataBlock` and `FaceDataBlock` are allocated with plain `new` and
+  released with `delete` on dx11 (`CResObject::BuildMeshBatches` /
+  `BuildLightmapBatches` / `BuildRenderBuffers` and
+  `MtlMeshDataBatch::~MtlMeshDataBatch` / `AddMesh`); dx9 keeps the
+  original pools.
+- **Buffer build timing after (`bufprof15d`, profile build `E69EEE21...`,
+  still instrumented):** `pre` 53.72 -> 6.92 ms (`blockNew` 2.89 / 3263,
+  `faceNew` 2.50 / 3384, `find` 0.21, `blockPush` 0.64), `addMesh` 147.22
+  -> 120.07 ms (-27.15), `brb` 201.61 -> 164.13 ms (-37.48). Other
+  nested phases rose in the same after-run (`cvt` 63.72 -> 77.95,
+  `fdlCvt` 64.08 -> 79.41, `fill` 17.70 -> 20.03, `rib` 7.21 -> 8.35,
+  `buf` 57.15 -> 66.71), so the run was noisier; the removed pool timers
+  themselves are the direct before/after evidence. Remaining measured
+  costs: `meshLoop` 41-52 ms over 1.1M verts (per-vertex `push_back`
+  without reserve), skinned weighted remap 17.8-20.6 ms with
+  `BuildSkinnedVertex` `findSock` 10.1-11.6 ms (`CRTBranch::FindSocketByName`
+  linearly `_stricmp`-scans sockets despite `m_socketByName`;
+  `MeshDataBlock::FindBoneBySocket` linearly scans the palette),
+  `fill` 18-20 ms, `rib` 7-8 ms; static-buffer `CD3D11Buffer::Create`
+  zeroing `calloc` 48.7-58.1 ms (~20k buffers / ~160 MB) remains and is
+  dominated by terrain blocks.
+- **Unit tests:** after removing the temporary timers and rebuilding clean
+  dx11, `D3D11RendererTest`, `D3D11StateTest` and `D3D11EffectsTest` all
+  exited 0.
+- **In-world check (final build, clean dx11 hash `5C4ED48A...`):** dx11
+  visual route `round15vis` at 17:02-17:05 (spawn, Jangan with move, Lake
+  Forest with move; 10 shots) all gold 707, no `dx11_shader_errors.log`;
+  installed client restored to `DF286212...`. Clean dx9 build hash
+  `3F4DCAEC...` completed all route markers at 17:06-17:07 (dx9 does not
+  write the dx11 frame CSV) and restored the same backup hash.
 - **Next Phase 2 targets (measured, not yet done):** `PrepareObjects`
   texture loading now split as archive record read 676.47 ms vs dx11
   `CreateFromDDS` 651.62 ms (decode 196.35 incl. DXT 139.61, create 232.01,
   remaining GPU-mip top-level uploads 177.13 / 254.80 MB, `GenerateMips`
   14.35); mesh payload reads (`pm data` 163.60 ms) and `pm hdr` 67.96 ms;
-  `LoadCompoundArchive` `.d` loads (`545A` 162.83 ms / 16); `CD3D11Buffer`
-  shadow copies in object render buffers (`add buf` 176.37 ms);
-  `PrepareRegionArea` non-texture work (block reads, mesh reads, terrain
-  atlas fill); shared `GFXFileManager.dll` read path (loading screens
-  ~31-38 ms read each; needs approval); `SDDJRecord::nSize` correctness;
-  cell rasterize/acquire (~15 ms), steady render 3D ~46 ms and 2D ~13 ms
-  per frame.
+  `LoadCompoundArchive` `.d` loads (`545A` 162.83 ms / 16); object
+  `BuildRenderBuffers` remaining `meshLoop` ~41-52 ms / 1.1M verts and
+  skinned remap lookups (`findSock` 10.1-11.6 ms, `findBone` 2.7-3.3 ms);
+  static-buffer `CD3D11Buffer::Create` `calloc` 48.7-58.1 ms / ~20k buffers
+  (~160 MB, dominated by terrain blocks); `PrepareRegionArea` non-texture
+  work (block reads, mesh reads, terrain atlas fill); shared
+  `GFXFileManager.dll` read path (loading screens ~31-38 ms read each;
+  needs approval); `SDDJRecord::nSize` correctness; cell
+  rasterize/acquire (~15 ms), steady render 3D ~46 ms and 2D ~13 ms per
+  frame.
 
 ## 8. Explicitly untouched
 
