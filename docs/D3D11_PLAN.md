@@ -875,14 +875,52 @@ throughout.
   installed client restored to `DF286212...`. Clean dx9 build hash
   `3F4DCAEC...` completed all route markers at 17:06-17:07 (dx9 does not
   write the dx11 frame CSV) and restored the same backup hash.
+- **Profiling round 16 (`ConvertMeshVerticesAndPalette` vertex vector
+  growth; temporary dx11-only `Dx11MeshProf.h` and timers in
+  `CResObject.cpp`, `MeshDataBlock.cpp`, `SWorld.cpp`, removed before the
+  code commit):** same route, 14 AREA calls. Before (`meshprof16a`,
+  profile build `BBAA11DB...`): `brb` 127.62 ms; `fill` 22.01 ms / 709
+  calls / 1,231,196 verts; conversion loops `mesh` 52.10 ms / 2,749
+  appends / 1,105,326 verts, `lm` 6.88 ms / 466 / 99,489 verts and `sk`
+  6.86 ms / 62 / 22,795 verts; index loop 7.74 ms, weighted LOD remap
+  3.37 ms / 30 calls. Reallocating `push_back` was 34.11 ms / 34,707
+  reallocs copying 2,778,649 elements (84.9 MB) of `mesh`, 4.98 ms / 5,355
+  / 249,681 elements (9.5 MB) of `lm`, and 1.52 ms / 741 / 56,852 elements
+  (2.2 MB) of `sk`: ~40.6 ms of the ~65.8 ms conversion loops, copying
+  ~3.4x the final vertex count from repeated vector growth.
+- **Optimization `f89ac46a` (dx11 only):** `ReserveForAppend` grows each
+  of the three `MeshDataBlock` vertex vectors geometrically (2x, or the
+  exact needed size when larger) before conversion, then `resize` +
+  raw-pointer fill writes the converted vertices directly; dx9 keeps the
+  original per-vertex `push_back` loops.
+- **Mesh conversion timing after (`meshprof16b`, profile build
+  `800D535B...`, still instrumented):** identical counts (mesh 1,105,326
+  verts / 2,749, lm 99,489 / 466, sk 22,795 / 62, fill 1,231,196 / 709):
+  `mesh` 52.10 -> 23.10 ms (-29.00, -55.7%), `lm` 6.88 -> 3.02 ms
+  (-3.86, -56.1%), `sk` 6.86 -> 5.47 ms (-1.39, -20.3%; the skinned loop
+  is dominated by `BuildSkinnedVertex`), `brb` 127.62 -> 90.90 ms
+  (-36.72, -28.8%). `fill` 22.01 -> 19.48 ms though its path did not
+  change, `idx` 7.74 -> 7.10 ms and weighted LOD remap 3.37 -> 3.02 ms
+  (unchanged paths, run variance). Per-region: `694E` mesh 20.34 -> 9.53
+  ms, `61A8` lm 5.89 -> 2.29 ms.
+- **Unit tests:** clean dx11 build after removing the temporary timers:
+  `D3D11RendererTest`, `D3D11StateTest` and `D3D11EffectsTest` all exited
+  0.
+- **In-world check (final build, clean dx11 hash `5BA806A0...`):** dx11
+  visual route `round16vis` at 17:51-17:53 (spawn, Jangan with move, Lake
+  Forest with move; 10 shots) all gold 707, no `dx11_shader_errors.log`;
+  installed client restored to `DF286212...`. Clean dx9 build hash
+  `3892B918...` completed all route markers at 17:54-17:55 (dx9 does not
+  write the dx11 frame CSV) and restored the same backup hash.
 - **Next Phase 2 targets (measured, not yet done):** `PrepareObjects`
   texture loading now split as archive record read 676.47 ms vs dx11
   `CreateFromDDS` 651.62 ms (decode 196.35 incl. DXT 139.61, create 232.01,
   remaining GPU-mip top-level uploads 177.13 / 254.80 MB, `GenerateMips`
   14.35); mesh payload reads (`pm data` 163.60 ms) and `pm hdr` 67.96 ms;
   `LoadCompoundArchive` `.d` loads (`545A` 162.83 ms / 16); object
-  `BuildRenderBuffers` remaining `meshLoop` ~41-52 ms / 1.1M verts and
-  skinned remap lookups (`findSock` 10.1-11.6 ms, `findBone` 2.7-3.3 ms);
+  `BuildRenderBuffers` remaining: `mesh` conversion 23.10 ms / 1.1M verts,
+  `fill` 19.48 ms, `idx` 7.10 ms, `sk` 5.47 ms, and skinned remap lookups
+  from round 15 (`findSock` 10.1-11.6 ms, `findBone` 2.7-3.3 ms);
   static-buffer `CD3D11Buffer::Create` `calloc` 48.7-58.1 ms / ~20k buffers
   (~160 MB, dominated by terrain blocks); `PrepareRegionArea` non-texture
   work (block reads, mesh reads, terrain atlas fill); shared
