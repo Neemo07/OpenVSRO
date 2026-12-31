@@ -719,14 +719,49 @@ throughout.
   character select (gold=15 probe flake) and was rerun. dx9 route at
   15:10-15:12 completed all markers, gold 707; restored hash
   `DF2862122551F79556A6F0404EABFEFF9A8FD27ABCA34EE93ED80B008B735C3F`.
-- **Next Phase 2 targets (measured, not yet done):** profiled `PrepareObjects`
-  loading cost (~1.1 s town entry; `obj` up to 427 ms in `61A8`) and
-  `PrepareRegionArea` non-texture work (block reads, mesh reads, terrain
-  atlas fill); `CreateFromDDS` remaining `UpdateSubresource` uploads
-  (`upd` 390 ms logged) and `decode` / `conv`; shared `GFXFileManager.dll`
-  read path (loading screens ~31-38 ms read each; needs approval);
-  `SDDJRecord::nSize` correctness; cell rasterize/acquire (~15 ms), steady
-  render 3D ~46 ms and 2D ~13 ms per frame.
+- **Profiling round 13 (`PrepareObjects`; temporary dx11-only timers in
+  `SIsBig.cpp`, `SBlockCache.cpp`, `SWorld.cpp`, `ResourceMgr.cpp`,
+  `CCompoundObj.cpp`, `CResObject.cpp`, `CPrimMesh.cpp`, `CPrimMtrlSet.cpp`
+  and `CPrimTexture.cpp`, removed before this docs commit):** per-AREA logs
+  on the same route. Fine run `objprof13d` (`hitch13.log.area`, 14 AREA
+  calls including the empty `5EA9` re-entry) spent 2907.83 ms in AREA total
+  with `ensure` 1670.66 ms / 4920 objects and `load` 2052.05 ms / 7395
+  resource loads. Nested timers overlap, but the largest single cost is
+  synchronous DDJ/DDS texture loading in `CPrimTexture::OnQueryName`
+  (`GetOption1B4()` was true; async queue count 0): `tex(sync)` 1385.91 ms
+  / 2039 texture primitives, 48% of AREA total. Per-region: `61A8` 600.57
+  ms / 745 textures, `545A` 243.46 / 216, `694E` 148.86 / 402, `6951`
+  99.13 / 236, `555A` 92.49 / 87, `5EA9` 72.29 / 181, `565A` 67.13 / 109,
+  `4F5A` 26.74 / 25, `535A` 25.80 / 25. Those loads are nested inside
+  material-set loads (`prim load0` 1184.75 ms / 460 sets; `mtrl body`
+  1176.89, `mtrl open` 6.52; `prim load4` 1396.60 / 2039) and inside skinned
+  mesh build (`EnsureVertexBuffer` acquires kind 4; `pm build` 266.03 ms
+  total, `61A8` 232.53 with `prim load4` 604.75 overlapping). Other
+  measured costs: mesh loads `prim load1` 534.06 ms / 3299 meshes (`pm open`
+  20.32, `pm hdr` 67.96, `pm data` 163.60, `pm build` 266.03; `res mesh`
+  541.76); compound `.d` loads `d` 205.96 ms / 183 (`545A` 162.83 / 16,
+  `555A` 24.04 / 62, `61A8` 8.10 / 10, `565A` 8.71 / 85) dominated by
+  `LoadCompoundArchive` including nested resource loads; runtime dispatch
+  `rDispatch` 223.26 ms / 7212 (`add buf` 176.37, `add fx` 43.72, `add
+  geom` 17.39, `add anim` 4.01; heaviest `694E` 54.87 with `buf` 44.01,
+  `61A8` 46.07, `4F5A` 34.76 with `fx` 21.09 / `buf` 11.99); primitive
+  cache lookup is negligible (`cache hit` 4.15 ms / 6517, `miss` 1.22 ms /
+  695). Earlier runs `objprof13a` / `13b` showed ~2x run-to-run archive-read
+  variance in `LoadResObject::ReadFromArchive`, so only within-run phase
+  splits are compared. Temporary instrumentation was reverted and the clean
+  dx11 build rebuilt before this docs commit.
+- **Next Phase 2 targets (measured, not yet done):** `PrepareObjects` texture
+  loading (`texSync` 1385.91 ms route / 600.57 ms `61A8`; split of archive
+  read vs `CreateFromDDS` and possible dx11-only reduction); mesh payload
+  reads (`pm data` 163.60 ms) and `pm hdr` 67.96 ms; `LoadCompoundArchive`
+  `.d` loads (`545A` 162.83 ms / 16); `CD3D11Buffer` shadow copies in object
+  render buffers (`add buf` 176.37 ms); `PrepareRegionArea` non-texture work
+  (block reads, mesh reads, terrain atlas fill); `CreateFromDDS` remaining
+  `UpdateSubresource` uploads (`upd` 390 ms logged) and `decode` / `conv`;
+  shared `GFXFileManager.dll` read path (loading screens ~31-38 ms read
+  each; needs approval); `SDDJRecord::nSize` correctness; cell
+  rasterize/acquire (~15 ms), steady render 3D ~46 ms and 2D ~13 ms per
+  frame.
 
 ## 8. Explicitly untouched
 
