@@ -113,8 +113,21 @@ private:
     // The skinned vertex of source vertex nVertex (shared by 0xBE28D0 and 0xBE2F80): position, normal and
     // uv from m_vec44 and the bone slots / weight from its two influences, adding unknown bones to the
     // palette. pnSocketIndex / anBoneSlots are the callers' per-vertex locals.
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+    // Per-mesh lookup results: the mesh's bone names resolved once against the branch sockets, and the
+    // block palette slot cached per skeleton socket index.
+    struct SkinnedLookupCache
+    {
+        LVector<int>::Type vecSocketByBoneName;    // m_vec28 index -> socket index (-1: none)
+        LVector<int>::Type vecPaletteSlotBySocket; // socket index -> palette slot (-1: not cached)
+    };
+    void PrepareSkinnedLookup(CRTBranch* pBranch, CPrimMesh* pMesh, SkinnedLookupCache& cache);
+    void BuildSkinnedVertex(CRTBranch* pBranch, CPrimMesh* pMesh, int nVertex, int* pnSocketIndex,
+                            int anBoneSlots[2], SkinnedLookupCache& cache, SkinnedVertex* pOut);
+#else
     void BuildSkinnedVertex(CRTBranch* pBranch, CPrimMesh* pMesh, int nVertex, int* pnSocketIndex,
                             int anBoneSlots[2], SkinnedVertex* pOut);
+#endif
     // The LOD paths' remap lookup (inlined find 0xBD3DE0): the block vertex already made for dwKey, FALSE
     // when there is none or its value is -1.
     BOOL LookupRemappedVertex(unsigned int dwKey, int* pnVertex) const;
