@@ -309,7 +309,7 @@ namespace
 
 CD3D11Texture::CD3D11Texture()
     : m_references(1), m_lod(0), m_context(NULL), m_texture(NULL), m_view(NULL), m_target(NULL), m_volume(NULL), m_is2D(true),
-      m_lockOnDemand(false), m_bits(NULL), m_width(0), m_height(0),
+      m_lockOnDemand(false), m_pendingZero(false), m_bits(NULL), m_width(0), m_height(0),
       m_pitch(0), m_blockSide(1), m_blockBytes(0), m_format(D3DFMT_UNKNOWN), m_locked(false)
 {
 }
@@ -358,9 +358,9 @@ CD3D11Texture* CD3D11Texture::Create(ID3D11Device* device, UINT width, UINT heig
         return NULL;
     }
     device->GetImmediateContext(&result->m_context);
-    // A new texture reads as zero, like the copy.
-    result->m_context->UpdateSubresource(result->m_texture, 0, NULL, result->m_bits,
-                                         result->m_pitch, 0);
+    // A new texture reads as zero, like the copy; upload it only if the texture is used before
+    // its first Unlock writes the real texels (the common Lock/fill/Unlock path uploads once).
+    result->m_pendingZero = true;
     return result;
 }
 
@@ -804,11 +804,32 @@ HRESULT CD3D11Texture::Lock(D3DLOCKED_RECT* locked, const RECT* rect)
     return S_OK;
 }
 
+void CD3D11Texture::FlushPendingZero() const
+{
+    if (!m_pendingZero)
+        return;
+    m_context->UpdateSubresource(m_texture, 0, NULL, m_bits, m_pitch, 0);
+    m_pendingZero = false;
+}
+
+ID3D11Texture2D* CD3D11Texture::Resource() const
+{
+    FlushPendingZero();
+    return m_texture;
+}
+
+ID3D11ShaderResourceView* CD3D11Texture::View() const
+{
+    FlushPendingZero();
+    return m_view;
+}
+
 HRESULT CD3D11Texture::Unlock()
 {
     if (!m_locked)
         return E_UNEXPECTED;
     m_context->UpdateSubresource(m_texture, 0, NULL, m_bits, m_pitch, 0);
+    m_pendingZero = false;
     m_locked = false;
     return S_OK;
 }

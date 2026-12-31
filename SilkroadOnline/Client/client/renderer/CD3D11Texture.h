@@ -45,8 +45,8 @@ public:
     HRESULT Unlock();
 
     bool Is2D() const { return m_is2D; }                    // not a cube map or volume
-    ID3D11Texture2D* Resource() const { return m_texture; } // 2D textures and cube maps
-    ID3D11ShaderResourceView* View() const { return m_view; }
+    ID3D11Texture2D* Resource() const;                      // 2D textures and cube maps
+    ID3D11ShaderResourceView* View() const;
     ID3D11RenderTargetView* TargetView() const { return m_target; }
 
 private:
@@ -55,6 +55,7 @@ private:
     CD3D11Texture(const CD3D11Texture&);                // not defined
     CD3D11Texture& operator=(const CD3D11Texture&);     // not defined
     bool EnsureBits();                                  // top-level readback for a DDS texture
+    void FlushPendingZero() const;                      // upload the zero copy before first GPU use
 
     LONG m_references;
     DWORD m_lod;
@@ -65,6 +66,7 @@ private:
     ID3D11Texture3D* m_volume;
     bool m_is2D;
     bool m_lockOnDemand;        // DDS texture whose top level is copied from the GPU on first Lock
+    mutable bool m_pendingZero; // Create texture whose zeroed top level is not uploaded yet
     BYTE* m_bits;               // top level, m_pitch bytes per row of texels (DXT: of blocks)
     UINT m_width;
     UINT m_height;

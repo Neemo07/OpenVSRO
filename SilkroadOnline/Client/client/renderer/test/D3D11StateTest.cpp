@@ -195,6 +195,47 @@ static void Fill(CD3D11StateMgr& states, DWORD color, bool textured)
     CHECK(SUCCEEDED(states.DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, q, sizeof(Screen))));
 }
 
+// An empty texture uploads its zero copy only on first use; a Lock/fill/Unlock before that view
+// uploads the filled texels once instead, and an edit after the first view still reaches the GPU.
+static void CheckEmptyTexture(CD3D11StateMgr& states)
+{
+    CD3D11Texture* texture = CD3D11Texture::Create(g_device, 4, 4, 1, D3DFMT_A8R8G8B8);
+    CHECK(texture != NULL);
+    states.ResetStates();
+    const D3DVIEWPORT9 viewport = { 0, 0, kSize, kSize, 0.0f, 1.0f };
+    states.SetViewport(viewport);
+    states.Clear(D3DCLEAR_TARGET, 0xffffffff, 1.0f, 0);
+    states.SetTexture(0, texture);
+    Fill(states, 0xffffffff, true);
+    CHECK_PIXEL(32, 32, 0x000000);
+
+    D3DLOCKED_RECT locked;
+    CHECK(SUCCEEDED(texture->Lock(&locked, NULL)));
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x)
+            reinterpret_cast<DWORD*>(static_cast<BYTE*>(locked.pBits) + y * locked.Pitch)[x] = 0xff00ff00;
+    CHECK(SUCCEEDED(texture->Unlock()));
+    states.Clear(D3DCLEAR_TARGET, 0xffffffff, 1.0f, 0);
+    Fill(states, 0xffffffff, true);
+    CHECK_PIXEL(32, 32, 0x00ff00);
+    states.SetTexture(0, NULL);
+    texture->Release();
+
+    CD3D11Texture* filled = CD3D11Texture::Create(g_device, 4, 4, 1, D3DFMT_A8R8G8B8);
+    CHECK(filled != NULL);
+    CHECK(SUCCEEDED(filled->Lock(&locked, NULL)));
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x)
+            reinterpret_cast<DWORD*>(static_cast<BYTE*>(locked.pBits) + y * locked.Pitch)[x] = 0xff0000ff;
+    CHECK(SUCCEEDED(filled->Unlock()));
+    states.Clear(D3DCLEAR_TARGET, 0xffffffff, 1.0f, 0);
+    states.SetTexture(0, filled);
+    Fill(states, 0xffffffff, true);
+    CHECK_PIXEL(32, 32, 0x0000ff);
+    states.SetTexture(0, NULL);
+    filled->Release();
+}
+
 static void CheckTargets(CD3D11StateMgr& states)
 {
     states.ResetStates();
@@ -708,6 +749,9 @@ int main()
 
     // A static buffer: created on first bind, uploaded range on a later Unlock.
     CheckStaticUpdates(states);
+
+    // An empty texture: zero upload deferred to first use, single upload when filled first.
+    CheckEmptyTexture(states);
 
     // Render to a texture and back, surface copies, cube maps, volumes and mip generation.
     CheckTargets(states);
