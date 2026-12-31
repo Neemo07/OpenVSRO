@@ -750,18 +750,81 @@ throughout.
   variance in `LoadResObject::ReadFromArchive`, so only within-run phase
   splits are compared. Temporary instrumentation was reverted and the clean
   dx11 build rebuilt before this docs commit.
-- **Next Phase 2 targets (measured, not yet done):** `PrepareObjects` texture
-  loading (`texSync` 1385.91 ms route / 600.57 ms `61A8`; split of archive
-  read vs `CreateFromDDS` and possible dx11-only reduction); mesh payload
-  reads (`pm data` 163.60 ms) and `pm hdr` 67.96 ms; `LoadCompoundArchive`
-  `.d` loads (`545A` 162.83 ms / 16); `CD3D11Buffer` shadow copies in object
-  render buffers (`add buf` 176.37 ms); `PrepareRegionArea` non-texture work
-  (block reads, mesh reads, terrain atlas fill); `CreateFromDDS` remaining
-  `UpdateSubresource` uploads (`upd` 390 ms logged) and `decode` / `conv`;
-  shared `GFXFileManager.dll` read path (loading screens ~31-38 ms read
-  each; needs approval); `SDDJRecord::nSize` correctness; cell
-  rasterize/acquire (~15 ms), steady render 3D ~46 ms and 2D ~13 ms per
-  frame.
+- **Profiling round 14 (`texSync` split and DDS upload; temporary dx11-only
+  timers in `CTextureRuntime.cpp`, `DDJTexture.cpp`,
+  `CD3D11Texture.cpp`, `SWorld.cpp` and a temporary header, removed before
+  the code commit):** per-AREA logs on the same route (`texsplit14b` before,
+  `texsplit15` after; 14 AREA calls each including the empty `5EA9`
+  re-entry). Sync load counts differed slightly between runs (2073 vs 2097;
+  `6951` 223 vs 247), so splits are compared within a run. Before
+  (`texsplit14b`, profile build `F4398689...`): `sync` 1770.79 ms / 2073
+  loads, split into `open` 13.66, JMX header 54.86, DDJ record reads 708.81,
+  `D3DXGetImageInfoFromFileInMemory` 15.69, `CreateFromDDS` 974.42 and
+  `close` 2.19 ms. Inside `CreateFromDDS`: parse 0.38, decode 194.11 (DXT
+  decode 143.27 / 895 calls; conversion and stretch 0), `CreateTexture2D` +
+  SRV 200.72, `UpdateSubresource` 538.22 ms / 11,322 levels / 307.90 MB,
+  `GenerateMips` 8.81 ms / 910 calls. Archive record reads and dx11
+  `CreateFromDDS` were thus roughly 40% / 55% / 5%; archive reads go
+  through shared `IFileManager` / `GFXFileManager.dll` and were not changed.
+  Heaviest regions before: `61A8` sync 720.22 (read 442.01, dds 230.89; upd
+  105.60 / 2779 levels), `5EA9` 244.11 (153.44 / 76.95), `545A` 234.30
+  (33.27 / 194.45; decode 71.99), `694E` 150.96 (24.16 / 119.32; upd 85.27
+  / 3383 levels), `6951` 156.49 (15.34 / 136.21; upd 110.52 / 1826 levels).
+- **Optimization `463bb536` (dx11 only):** `CD3D11Texture::CreateFromDDS`
+  now builds a `D3D11_SUBRESOURCE_DATA` array for non-cube, non-volume,
+  unconverted 2D DDS files whose supplied levels need no CPU mip
+  generation, and passes it to `CreateTexture2D` at creation instead of
+  issuing one `UpdateSubresource` per level. Converted formats, cubes,
+  volumes and generated-mip paths keep the per-level upload loop. Truncated
+  data now fails before a texture is created.
+- **Texture timing after (`texsplit15`, profile build `B7F92543...`):**
+  2097 sync loads: `sync` 1408.12 ms, split into `open` 12.20, header
+  51.06, DDJ record reads 676.47, image info 13.96, `CreateFromDDS` 651.62
+  and `close` 1.85 ms. Inside `CreateFromDDS`: parse 0.32, decode 196.35
+  (DXT 139.61), create 232.01, `UpdateSubresource` 177.13 ms / 910 levels /
+  254.80 MB, `GenerateMips` 14.35 ms. Direct initialization moved 10,412
+  per-level upload calls (53.10 MB) into `CreateTexture2D`: create +31.29 ms
+  while `UpdateSubresource` fell 361.09 ms. `CreateFromDDS` fell 322.80 ms
+  and `sync` 362.67 ms (record reads also fell 32.34 ms, which is
+  archive-run variance, not the change). Regions after: `61A8` sync 676.02
+  (read 460.57, dds 168.91; upd 38.22 / 490 levels), `5EA9` 167.50 (107.11
+  / 50.02), `545A` 215.74 (32.20 / 177.52), `694E` 71.99 (22.42 / 43.47),
+  `6951` 55.19 (14.53 / 36.54). `texSync` is now roughly half archive reads
+  (676.47) and half dx11 `CreateFromDDS` (651.62: decode 196.35, create
+  232.01, remaining GPU-mip uploads 177.13, `GenerateMips` 14.35). Frame
+  CSVs of the instrumented builds (`texsplit14b` vs `texsplit15`): overall
+  p95 59.4 -> 57.3 ms, >50 ms 402 -> 281, >100 ms 12 -> 12, frame sum
+  71210 -> 71802 ms; login p95 49.0 -> 48.4, town_entry 68.7 -> 65.1,
+  town_run 61.2 -> 56.9, field_entry 61.4 -> 61.5, field_run 54.6 -> 52.0.
+  Mixed and route-duration-sensitive; no steady-frame claim. The clean dx11
+  validation route `dirup14` was noisier (p95 62.5 ms, >50 ms 381, frame
+  sum 77457 ms).
+- **Unit tests:** `D3D11StateTest` gained a supplied-mip test: a 4x4
+  A8R8G8B8 DDS with two file levels and no mip generation loads both levels
+  through initial data (level 0 renders `0x202020`; level 1 selected with
+  LOD bias renders `0xa0a0a0`), and a truncated copy missing level 1 returns
+  `NULL`. `D3D11StateTest`, `D3D11RendererTest` and `D3D11EffectsTest` 26/26
+  passed after removing the temporary timers.
+- **In-world check (final build, clean dx11 hash `519F72A8...`):** dx11
+  visual route `dirup14vis` at 16:21-16:24 shows intact terrain, water,
+  trees, characters, effects and UI in Lake Forest spawn (X:6654 Y:435),
+  Jangan (X:6431 Y:1097; after move X:6383 Y:1098) and Lake Forest (X:6672
+  Y:479; after move X:6700 Y:518), all shots gold 707, no
+  `dx11_shader_errors.log`. Clean dx9 build hash `74D80B5B...` completed the
+  route markers at 16:20-16:21; restored installed client hash
+  `DF2862122551F79556A6F0404EABFEFF9A8FD27ABCA34EE93ED80B008B735C3F`.
+- **Next Phase 2 targets (measured, not yet done):** `PrepareObjects`
+  texture loading now split as archive record read 676.47 ms vs dx11
+  `CreateFromDDS` 651.62 ms (decode 196.35 incl. DXT 139.61, create 232.01,
+  remaining GPU-mip top-level uploads 177.13 / 254.80 MB, `GenerateMips`
+  14.35); mesh payload reads (`pm data` 163.60 ms) and `pm hdr` 67.96 ms;
+  `LoadCompoundArchive` `.d` loads (`545A` 162.83 ms / 16); `CD3D11Buffer`
+  shadow copies in object render buffers (`add buf` 176.37 ms);
+  `PrepareRegionArea` non-texture work (block reads, mesh reads, terrain
+  atlas fill); shared `GFXFileManager.dll` read path (loading screens
+  ~31-38 ms read each; needs approval); `SDDJRecord::nSize` correctness;
+  cell rasterize/acquire (~15 ms), steady render 3D ~46 ms and 2D ~13 ms
+  per frame.
 
 ## 8. Explicitly untouched
 
