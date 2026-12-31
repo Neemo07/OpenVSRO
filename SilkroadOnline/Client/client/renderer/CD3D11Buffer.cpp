@@ -1,10 +1,11 @@
 #include "CD3D11Buffer.h"
 #include <d3d9.h>           // D3DUSAGE_DYNAMIC, D3DLOCK_DISCARD
 #include <stdlib.h>
+#include <string.h>         // memset
 
 CD3D11Buffer::CD3D11Buffer()
     : m_context(NULL), m_buffer(NULL), m_bytes(NULL), m_length(0), m_bindFlags(0), m_lockedOffset(0),
-      m_lockedSize(0), m_format(D3DFMT_UNKNOWN), m_discarded(false)
+      m_lockedSize(0), m_format(D3DFMT_UNKNOWN), m_discarded(false), m_zeroFilled(false), m_fullLock(false)
 {
 }
 
@@ -39,10 +40,14 @@ CD3D11Buffer* CD3D11Buffer::Create(ID3D11Device* device, UINT length, DWORD usag
             return NULL;
         }
     }
-    else if (!(result->m_bytes = static_cast<BYTE*>(calloc(length, 1))))
+    else
     {
-        delete result;
-        return NULL;
+        result->m_bytes = static_cast<BYTE*>(malloc(length));
+        if (!result->m_bytes)
+        {
+            delete result;
+            return NULL;
+        }
     }
     device->GetImmediateContext(&result->m_context);
     return result;
@@ -54,6 +59,12 @@ ID3D11Buffer* CD3D11Buffer::Realize() const
 {
     if (!m_buffer && m_bytes && m_context)
     {
+        // A whole-buffer lock is a caller overwrite; otherwise preserve the zeroed initial contents.
+        if (!m_zeroFilled && !m_fullLock)
+        {
+            memset(m_bytes, 0, m_length);
+            m_zeroFilled = true;
+        }
         D3D11_BUFFER_DESC desc = {};
         desc.ByteWidth = m_length;
         desc.Usage = D3D11_USAGE_DEFAULT;
@@ -104,7 +115,20 @@ HRESULT CD3D11Buffer::Lock(UINT offset, UINT size, void** data, DWORD flags)
         size = m_length - offset;
 
     if (m_bytes)
+    {
+        if (!m_zeroFilled && !m_fullLock)
+        {
+            if (offset == 0 && size == m_length)
+                m_fullLock = true;
+            else
+            {
+                // A partial first write keeps the zeroed initial contents for the rest.
+                memset(m_bytes, 0, m_length);
+                m_zeroFilled = true;
+            }
+        }
         *data = m_bytes + offset;
+    }
     else
     {
         const D3D11_MAP map = (flags & D3DLOCK_DISCARD) || !m_discarded ? D3D11_MAP_WRITE_DISCARD

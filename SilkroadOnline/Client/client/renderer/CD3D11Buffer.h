@@ -43,4 +43,6 @@ private:
     UINT m_lockedSize;          // 0 = not locked
     D3DFORMAT m_format;
     bool m_discarded;           // a dynamic buffer has been mapped once
+    mutable bool m_zeroFilled;  // the static system-memory copy has been zero-filled
+    bool m_fullLock;            // a lock covered the whole static buffer (every byte overwritten)
 };
