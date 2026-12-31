@@ -678,11 +678,51 @@ throughout.
   frames intact. dx9 route at 14:50-14:52 completed all markers, gold 707;
   restored hash
   `DF2862122551F79556A6F0404EABFEFF9A8FD27ABCA34EE93ED80B008B735C3F`.
-- **Next Phase 2 targets (measured, not yet done):** `CD3D11Texture::Create`
-  still spends 32-64 ms/region in `CreateTexture2D` plus SRV/unlock uploads
-  for 697 rebuilt terrain atlas textures; `Unlock` uploads 26-42 ms/region;
-  profiled `PrepareObjects` loading cost (~1.1 s town entry) and
-  `PrepareRegionArea`; `CreateFromDDS` remaining `UpdateSubresource` uploads
+- **Optimization `59571a38` (dx11 only):** `CD3D11Texture::Create` now
+  creates the D3D11 texture and SRV on first use (`Resource()` / `View()`),
+  uploading the system-memory copy once at that point (`Realize()`). Until
+  then `Lock` / `Unlock` only edit the copy and `Unlock` skips the GPU
+  upload. `GetLevelCount()` computes the level count from `m_levels` and the
+  dimensions while unrealized, and `SetLOD()` realizes first. This replaces
+  the deferred-zero `m_pendingZero` / `FlushPendingZero` fields. Render
+  targets, DDS textures, cube maps and volumes are unchanged.
+- **Texture timing after (round-12 temporary timers in `CD3D11Texture` and
+  `SWorld::PrepareRegionArea`, removed before commit):** same route, 14 AREA
+  calls, 10,061 textures created. Before (`hitch10.log.area`): 10,061 unlocks;
+  `ctex` 550.18 ms (30.69-57.68/region), `zero` 470.92 ms (29.95-41.38),
+  `unlk` 374.49 ms (20.81-40.48), `view` 53.88 ms, `calloc` 35.12 ms.
+  After (`hitch12.log.area`, profile build `2576FF92...`): every region logs
+  `real=0.00(0)` and `unlk=0.00(0)`, so the 10,061 region textures create no
+  D3D11 texture, SRV or upload during `PrepareRegionArea`; across the whole
+  route only 812 of 10,772 created textures were realized (`cumReal=812`,
+  100.55 ms total create+upload, `cumUnlkMs=2.40`). The system-memory
+  `calloc` copies are still allocated. AREA total sums differ across runs
+  (4669.29 before; 3504.96 and 2299.61 after), so only the direct phase
+  counters are compared; route time to `world_loaded` was 66.5 s (`zero11`)
+  vs 60.5 s and 59.5 s (runs 12 and 12b).
+- **Frame A/B (`zero11` vs `lazytex12` / `lazytex12b`):** overall p95
+  61.5 -> 56.5 / 59.0 ms, >50 ms 416 -> 280 / 338, >100 ms 16 -> 11 / 10,
+  frame sum 78989 -> 73521 / 72162 ms; login p95 60.8 -> 50.6 / 49.8,
+  town_entry 69.5 -> 64.9 / 59.5, town_run 56.9 -> 56.1 / 58.1,
+  field_entry 60.1 -> 55.9 / 60.3, field_run 59.3 -> 59.3 / 64.3.
+  Route-dependent and noisy; no steady-frame claim.
+- **Unit tests:** `CheckEmptyTexture` covers the empty texture through
+  `View()`, an edit while bound, and an empty texture edited twice before
+  its first view (uploads only the last copy). `D3D11StateTest`,
+  `D3D11RendererTest` and `D3D11EffectsTest` 26/26 passed after removing the
+  temporary timers.
+- **In-world check (final build, hash `DD28120A...`):** dx11 visual route at
+  15:08-15:10 (`lazytexvis2`) shows intact terrain, water, trees, characters,
+  effects and UI in Lake Forest spawn (X:6629 Y:457, gold 707), Jangan
+  (X:6434 Y:1099) and Lake Forest (X:6672 Y:479), no
+  `dx11_shader_errors.log`. A first visual run (`lazytexvis`) stalled on
+  character select (gold=15 probe flake) and was rerun. dx9 route at
+  15:10-15:12 completed all markers, gold 707; restored hash
+  `DF2862122551F79556A6F0404EABFEFF9A8FD27ABCA34EE93ED80B008B735C3F`.
+- **Next Phase 2 targets (measured, not yet done):** profiled `PrepareObjects`
+  loading cost (~1.1 s town entry; `obj` up to 427 ms in `61A8`) and
+  `PrepareRegionArea` non-texture work (block reads, mesh reads, terrain
+  atlas fill); `CreateFromDDS` remaining `UpdateSubresource` uploads
   (`upd` 390 ms logged) and `decode` / `conv`; shared `GFXFileManager.dll`
   read path (loading screens ~31-38 ms read each; needs approval);
   `SDDJRecord::nSize` correctness; cell rasterize/acquire (~15 ms), steady
