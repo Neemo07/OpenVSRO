@@ -44,6 +44,19 @@ namespace
             pOut->uv2[i] = src.uv2[i];
         }
     }
+
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+    template <class T>
+    void ReserveForAppend(typename LVector<T>::Type& vertices, size_t nAppend)
+    {
+        const size_t nSize = vertices.size();
+        if (nAppend <= vertices.capacity() - nSize)
+            return;
+        const size_t nNeeded = nSize + nAppend;
+        const size_t nDoubled = vertices.capacity() * 2;
+        vertices.reserve(nNeeded > nDoubled ? nNeeded : nDoubled);
+    }
+#endif
 }
 
 // 0xBE0780: the vptr is installed by the compiler; the four vectors and the map default-construct empty
@@ -221,6 +234,23 @@ int MeshDataBlock::ConvertMeshVerticesAndPalette(CRTBranch* pBranch, CPrimMesh* 
     const int nBase = GetVertexCount();
     if (nKind == KIND_SKINNED)
     {
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+        LVector<SkinnedVertex>::Type& vertices = m_vecSkinnedVertices;
+        const size_t nAdd = pMesh->m_vec44.size();
+        ReserveForAppend<SkinnedVertex>(vertices, nAdd);
+        const size_t nOld = vertices.size();
+        if (nAdd)
+        {
+            vertices.resize(nOld + nAdd);
+            SkinnedVertex* pOut = vertices.data() + nOld;
+            for (int nVertex = 0; nVertex < static_cast<int>(nAdd); ++nVertex, ++pOut)
+            {
+                int nSocketIndex = -1;
+                int anBoneSlots[2] = { 0, 0 };
+                BuildSkinnedVertex(pBranch, pMesh, nVertex, &nSocketIndex, anBoneSlots, pOut);
+            }
+        }
+#else
         for (int nVertex = 0; nVertex < static_cast<int>(pMesh->m_vec44.size()); ++nVertex)
         {
             int nSocketIndex = -1;
@@ -229,9 +259,24 @@ int MeshDataBlock::ConvertMeshVerticesAndPalette(CRTBranch* pBranch, CPrimMesh* 
             BuildSkinnedVertex(pBranch, pMesh, nVertex, &nSocketIndex, anBoneSlots, &vertex);
             m_vecSkinnedVertices.push_back(vertex);
         }
+#endif
     }
     else if (nKind == KIND_LIGHTMAP)
     {
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+        LVector<LightmapVertex>::Type& vertices = m_vecLightmapVertices;
+        const size_t nAdd = pMesh->m_vec52.size();
+        ReserveForAppend<LightmapVertex>(vertices, nAdd);
+        const size_t nOld = vertices.size();
+        if (nAdd)
+        {
+            vertices.resize(nOld + nAdd);
+            LightmapVertex* pOut = vertices.data() + nOld;
+            for (LVector<CPrimMesh::Elem52>::Type::const_iterator it = pMesh->m_vec52.begin();
+                 it != pMesh->m_vec52.end(); ++it, ++pOut)
+                CopyLightmapVertex(*it, pOut);
+        }
+#else
         for (LVector<CPrimMesh::Elem52>::Type::const_iterator it = pMesh->m_vec52.begin();
              it != pMesh->m_vec52.end(); ++it)
         {
@@ -239,9 +284,24 @@ int MeshDataBlock::ConvertMeshVerticesAndPalette(CRTBranch* pBranch, CPrimMesh* 
             CopyLightmapVertex(*it, &vertex);
             m_vecLightmapVertices.push_back(vertex);
         }
+#endif
     }
     else if (nKind == KIND_MESH)
     {
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+        LVector<MeshVertex>::Type& vertices = m_vecMeshVertices;
+        const size_t nAdd = pMesh->m_vec44.size();
+        ReserveForAppend<MeshVertex>(vertices, nAdd);
+        const size_t nOld = vertices.size();
+        if (nAdd)
+        {
+            vertices.resize(nOld + nAdd);
+            MeshVertex* pOut = vertices.data() + nOld;
+            for (LVector<CPrimMesh::Elem44>::Type::const_iterator it = pMesh->m_vec44.begin();
+                 it != pMesh->m_vec44.end(); ++it, ++pOut)
+                CopyMeshVertex(*it, pOut);
+        }
+#else
         for (LVector<CPrimMesh::Elem44>::Type::const_iterator it = pMesh->m_vec44.begin();
              it != pMesh->m_vec44.end(); ++it)
         {
@@ -249,6 +309,7 @@ int MeshDataBlock::ConvertMeshVerticesAndPalette(CRTBranch* pBranch, CPrimMesh* 
             CopyMeshVertex(*it, &vertex);
             m_vecMeshVertices.push_back(vertex);
         }
+#endif
     }
 
     // Every triangle corner rebased onto the block.
