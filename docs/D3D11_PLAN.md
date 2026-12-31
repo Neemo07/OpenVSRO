@@ -605,7 +605,7 @@ throughout.
   through `Resource()`, 14894 destroyed, of which 13288 (89%) had never
   been bound. Textures showed the same waste (10718 `Create` textures, only
   951 ever passed to `View()`) and a redundant initial zero upload in
-  `CD3D11Texture::Create` (30-46 ms per region, 470.9 ms over 14 regions).
+  `CD3D11Texture::Create` (30-41 ms per region, 470.9 ms over 14 regions).
 - **Optimization `2ea49bec` (dx11 only):** `CD3D11Buffer` no longer creates
   static buffers in `Create`; it keeps the zeroed system-memory copy and
   creates the D3D11 buffer on the first `Resource()` (first bind) with
@@ -639,14 +639,54 @@ throughout.
   `town_move_pos` is intact. dx9 route at 14:28-14:30 completed all markers,
   gold 707; restored hash
   `DF2862122551F79556A6F0404EABFEFF9A8FD27ABCA34EE93ED80B008B735C3F`.
-- **Next Phase 2 targets (measured, not yet done):** defer the redundant
-  zero upload in `CD3D11Texture::Create` (30-46 ms per region); profiled
-  `PrepareObjects` loading cost (~1.1 s town entry) and `PrepareRegionArea`;
-  `CreateFromDDS` remaining `UpdateSubresource` uploads (`upd` 390 ms logged)
-  and `decode` / `conv`; shared `GFXFileManager.dll` read path (loading
-  screens ~31-38 ms read each; needs approval); `SDDJRecord::nSize`
-  correctness; cell rasterize/acquire (~15 ms), steady render 3D ~46 ms and
-  2D ~13 ms per frame.
+- **Optimization `4d0eab2a` (dx11 only):** `CD3D11Texture::Create` no
+  longer uploads its zeroed top level at creation; it sets `m_pendingZero`
+  and uploads the zero copy lazily in `Resource()` / `View()` if the texture
+  is used before an `Unlock`. `Unlock` uploads the filled texels and clears
+  the flag, so the normal `Lock`/fill/`Unlock` path uploads once instead of
+  twice.
+- **Texture timing after (`zero11` profiling build, round-11 temp timers,
+  removed before commit):** with the lazy buffers already in place, the town
+  `61A8` AREA logged `zero=0.00(0)` and every one of the 14 regions logged
+  `zero=0.00(0)`; the deferred-flush log was never created, so zero initial
+  uploads ran over the whole route. Texture create counts were unchanged
+  (`61A8` 773 textures; `5EA9` login 739; re-entry 697), all filled through
+  Lock/Unlock before first View. Before this change the same profile route
+  (`hitch10`) logged 30-41 ms of zero uploads per region, 470.9 ms over all
+  14 regions; that phase is now 0 ms. `CreateTexture2D` (32-64 ms/region)
+  and `Unlock` uploads (26-42 ms/region) are unchanged; cross-run AREA
+  totals still vary widely (route variance), so only the direct phase
+  counters are compared.
+- **Frame A/B (`hitch10` vs `zero11`):** route wall time differed
+  (world_loaded 62.6 vs 66.5 s), so the frame CSV is not a clean A/B:
+  overall p95 59.7 -> 61.5 ms, >50 ms 379 -> 416, >100 ms 9 -> 16, frame sum
+  75282 -> 78989 ms; town_entry p95 60.2 -> 69.5, field_entry 63.5 -> 60.1,
+  field_run 62.0 -> 59.3. No steady-frame claim; the direct zero-upload
+  phase is the evidence for this change.
+- **Unit tests:** `D3D11StateTest` gained `CheckEmptyTexture`: an empty
+  texture sampled through `View()` renders black (zero copy flushed on
+  first view), an edit while bound renders green, and a second empty
+  texture locked/filled/unlocked before any view renders blue.
+  `D3D11StateTest`, `D3D11RendererTest` and `D3D11EffectsTest` all passed.
+- **In-world check (final build, hash `0D1904DF...`):** dx11 visual route
+  at 14:47-14:49 shows intact terrain, water, trees, characters, effects and
+  UI in Lake Forest spawn (X:6628 Y:459, gold 707), Jangan (X:6430 Y:1096;
+  after move X:6440 Y:1062) and Lake Forest (X:6672 Y:479; after move
+  X:6628 Y:500), no `dx11_shader_errors.log`. A first visual run stalled on
+  character select because the route probe mistook the select screen for
+  the world; it was rerun as `zerovis2` and entered the world with all
+  frames intact. dx9 route at 14:50-14:52 completed all markers, gold 707;
+  restored hash
+  `DF2862122551F79556A6F0404EABFEFF9A8FD27ABCA34EE93ED80B008B735C3F`.
+- **Next Phase 2 targets (measured, not yet done):** `CD3D11Texture::Create`
+  still spends 32-64 ms/region in `CreateTexture2D` plus SRV/unlock uploads
+  for 697 rebuilt terrain atlas textures; `Unlock` uploads 26-42 ms/region;
+  profiled `PrepareObjects` loading cost (~1.1 s town entry) and
+  `PrepareRegionArea`; `CreateFromDDS` remaining `UpdateSubresource` uploads
+  (`upd` 390 ms logged) and `decode` / `conv`; shared `GFXFileManager.dll`
+  read path (loading screens ~31-38 ms read each; needs approval);
+  `SDDJRecord::nSize` correctness; cell rasterize/acquire (~15 ms), steady
+  render 3D ~46 ms and 2D ~13 ms per frame.
 
 ## 8. Explicitly untouched
 
