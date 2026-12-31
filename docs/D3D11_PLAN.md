@@ -595,7 +595,52 @@ throughout.
   sky/terrain GDI capture artifact; `town_move_pos` and `field_*` frames
   are intact. dx9 route at 13:23 completed all markers; restored hash
   `DF2862122551F79556A6F0404EABFEFF9A8FD27ABCA34EE93ED80B008B735C3F`.
-- **Next Phase 2 targets (measured, not yet done):** profile non-texture
+- **Buffer profiling (round 9, temporary dx11-only timers in
+  `CD3D11Buffer`/`CD3D11Texture`, removed before commit):** in the town
+  entry (`61A8`) `PrepareRegionArea` created 1706 static buffers: `calloc`
+  6.03 ms, `CreateBuffer` 103.94 ms (~58 us each), `Unlock`
+  `UpdateSubresource` 25.68 ms over 3536 unlocks. The `5EA9` field
+  re-entry created 697 buffers: `CreateBuffer` 46.37 ms, `Unlock` 15.32 ms.
+  Cumulative after the route: 20125 buffers created, only 2920 ever bound
+  through `Resource()`, 14894 destroyed, of which 13288 (89%) had never
+  been bound. Textures showed the same waste (10718 `Create` textures, only
+  951 ever passed to `View()`) and a redundant initial zero upload in
+  `CD3D11Texture::Create` (30-46 ms per region, 470.9 ms over 14 regions).
+- **Optimization `2ea49bec` (dx11 only):** `CD3D11Buffer` no longer creates
+  static buffers in `Create`; it keeps the zeroed system-memory copy and
+  creates the D3D11 buffer on the first `Resource()` (first bind) with
+  `D3D11_SUBRESOURCE_DATA` pointing at that copy. `Unlock` only calls
+  `UpdateSubresource` once the buffer exists, so writes before first bind
+  are picked up by the initial data and later edits still reach an
+  already-bound buffer. Dynamic buffers keep mapping/unmapping directly.
+- **Buffer timing after (`hitch10` profiling build):** town `61A8` AREA
+  `CreateBuffer` fell 103.94 -> 0.06 ms (1706 static buffers, 0 dynamic);
+  `5EA9` re-entry 46.37 -> 0.03 ms. Cumulative: 20106 created, 2920 bound,
+  2914 realized, 14850 destroyed, 13285 destroyed unbound. The realization
+  cost now lands in the first draw of a buffer (0 ms inside the AREA log):
+  the 17192 never-realized buffers allocate no GPU resource, and 13285
+  destroyed buffers had never been bound.
+- **Frame A/B (`hitch9e` vs `hitch10`, same baseline route):** overall p95
+  60.7 -> 59.7 ms, frames >100 ms 11 -> 9, >50 ms 322 -> 379, frame sum
+  74495 -> 75282 ms (+1.1%). Login p95 51.1 -> 50.2 (>50: 41 -> 37),
+  town_entry 67.3 -> 60.2 (107 -> 93), field_entry 53.8 -> 63.5 (29 -> 99),
+  field_run 65.9 -> 62.0 (49 -> 30). Mixed: the loading screen sheds the
+  CreateBuffer burst, while first-seen blocks pay it during draw (frames
+  hover near 50 ms in this scene). No steady-frame claim.
+- **Unit tests:** `D3D11StateTest` gained `CheckStaticUpdates`: two writes
+  before first bind render red, an edit while the buffer stays bound
+  renders green, and the dynamic ring test is unchanged.
+  `D3D11StateTest`, `D3D11RendererTest` and `D3D11EffectsTest` all passed.
+- **In-world check (final build, hash `D7B1BA8F...`):** dx11 visual route
+  at 14:26-14:28 shows intact terrain, water, trees, characters, effects and
+  UI in Lake Forest spawn, Jangan and Lake Forest (field_pos X:6672 Y:479;
+  field_move X:6681 Y:507), gold 707, no `dx11_shader_errors.log`; the
+  `town_move` capture frame was the known partial GDI capture artifact and
+  `town_move_pos` is intact. dx9 route at 14:28-14:30 completed all markers,
+  gold 707; restored hash
+  `DF2862122551F79556A6F0404EABFEFF9A8FD27ABCA34EE93ED80B008B735C3F`.
+- **Next Phase 2 targets (measured, not yet done):** defer the redundant
+  zero upload in `CD3D11Texture::Create` (30-46 ms per region); profiled
   `PrepareObjects` loading cost (~1.1 s town entry) and `PrepareRegionArea`;
   `CreateFromDDS` remaining `UpdateSubresource` uploads (`upd` 390 ms logged)
   and `decode` / `conv`; shared `GFXFileManager.dll` read path (loading
