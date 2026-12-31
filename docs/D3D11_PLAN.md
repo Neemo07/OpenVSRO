@@ -535,12 +535,45 @@ throughout.
   R5G6B5 case), `D3D11RendererTest`, `D3D11EffectsTest` 26/26 passed. dx9
   route at 12:22 completed all markers; restored hash
   `DF2862122551F79556A6F0404EABFEFF9A8FD27ABCA34EE93ED80B008B735C3F`.
-- **Next Phase 2 targets (measured, not yet done):** `SDDJRecord::nSize`
-  correctness; shared `GFXFileManager.dll` read path (loading screens are
-  ~31-38 ms of read each; needs approval to touch shared DLL); `PrepareObjects`
-  loading cost (~1.1 s town entry), `PrepareRegionArea` total, cell
-  rasterize/acquire (~15 ms), steady render 3D ~46 ms and 2D ~13 ms per
-  frame.
+- **Profiling round 3 (DDS phases; temporary, removed before commit):**
+  dx11-only QPC timers in `CD3D11Texture::CreateFromDDS` (parse/decode/
+  create2d/srv/alloc/conv/upd/bits/gen), logging calls that reached 0.5 ms
+  on the same route. On the current code (GPU mips + 16-bit tables) logged
+  calls were 586 / 979.2 ms; `decode` (CPU DXT block expansion) was the
+  largest controllable phase at 300.0 ms (253.6 ms before login, 34.9 ms
+  town entry). `upd` (driver `UpdateSubresource`) was 416.4 ms but includes
+  outlier stalls (an 8x8 upload logged 24 ms, first 1024x768 40 ms); the
+  remaining `bits` copy was 79.9 ms and `conv` 40.5 ms.
+- **Optimization `50eefc58` (dx11 only):** `DecodeBlocks` now handles full
+  4x4 blocks with direct row writes, pre-packed A8R8G8B8 colours (DXT1
+  colour 3's transparent black baked into the entry), per-row DXT3 alpha
+  nibbles and DXT5 3-bit row indices. Partial edge blocks keep the old
+  bounds-checked path; decoded pixels are bit-identical to the previous
+  implementation (checked against 8000 random blocks/odd sizes in a
+  temporary harness). 512x512 microbench: DXT1 2.49x, DXT3 1.66x, DXT4
+  1.60x, DXT5 1.83x.
+- **Texture timing after (profiled opt build):** logged `decode` fell
+  300.0 -> 170.8 ms over the route (586 -> 517 calls cleared the 0.5 ms log
+  threshold, so the saving is at least the logged drop): pre-login 253.6 ->
+  150.8 ms (304 -> 271 logged), town entry 34.9 -> 17.9 ms (82 -> 58
+  logged). 512x512 decode 180.9 -> 107.9 ms over 136 -> 137 calls (average
+  1.33 -> 0.79 ms); 256x256 47.6 -> 19.7 ms with 137 -> 81 calls logged.
+- **Unit tests:** `D3D11StateTest` gained exact locked-pixel cases for DXT1
+  three-colour index 3 (`0x00000000`), DXT3 alpha nibbles with the 2/3
+  palette and DXT5's 255 -> 0 alpha ramp; `D3D11StateTest`,
+  `D3D11RendererTest` and `D3D11EffectsTest` 26/26 passed.
+- **In-world check (final build):** dx11 visual route at 12:40 shows intact
+  textures in Lake Forest spawn (X:6630 Y:435), Jangan (X:6434 Y:1097) and
+  Lake Forest move (X:6640 Y:443), gold 707, no `dx11_shader_errors.log`.
+  dx9 route at 12:42 completed all markers; restored hash
+  `DF2862122551F79556A6F0404EABFEFF9A8FD27ABCA34EE93ED80B008B735C3F`.
+- **Next Phase 2 targets (measured, not yet done):** shared
+  `GFXFileManager.dll` read path (loading screens are ~31-38 ms of read each;
+  needs approval to touch shared DLL); `SDDJRecord::nSize` correctness;
+  `CreateFromDDS` remaining `UpdateSubresource` uploads and `m_bits` copy;
+  `PrepareObjects` loading cost (~1.1 s town entry), `PrepareRegionArea`
+  total, cell rasterize/acquire (~15 ms), steady render 3D ~46 ms and 2D
+  ~13 ms per frame.
 
 ## 8. Explicitly untouched
 
