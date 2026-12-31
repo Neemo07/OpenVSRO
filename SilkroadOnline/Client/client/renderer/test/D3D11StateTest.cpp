@@ -269,6 +269,32 @@ static void CheckTextures(CD3D11StateMgr& states)
     if (premultiplied)
         premultiplied->Release();
 
+    // A 2 x 2 R5G6B5 image expands to X8R8G8B8 with Channel()'s rounding (5-bit 3 = 25, 6-bit 15 =
+    // 61, not bit replication's 24 and 60).
+    DWORD rgb16[32 + 2] = { 0x20534444, 124, 0, 2, 2 };
+    rgb16[1 + 19] = 0x40;
+    rgb16[1 + 21] = 16;
+    rgb16[1 + 22] = 0xf800;
+    rgb16[1 + 23] = 0x07e0;
+    rgb16[1 + 24] = 0x001f;
+    rgb16[32] = 0x1800 | (0x01e0 << 16);
+    rgb16[33] = 0x0003 | (0xffff << 16);
+    CD3D11Texture* rgb = CD3D11Texture::CreateFromDDS(g_device, rgb16, 128 + 8);
+    CHECK(rgb != NULL && rgb->Format() == D3DFMT_X8R8G8B8);
+    if (rgb)
+    {
+        D3DLOCKED_RECT locked;
+        CHECK(SUCCEEDED(rgb->Lock(&locked, NULL)));
+        const DWORD* row0 = reinterpret_cast<const DWORD*>(locked.pBits);
+        const DWORD* row1 = reinterpret_cast<const DWORD*>(static_cast<BYTE*>(locked.pBits) + locked.Pitch);
+        CHECK(row0[0] == 0xff190000);
+        CHECK(row0[1] == 0xff003d00);
+        CHECK(row1[0] == 0xff000019);
+        CHECK(row1[1] == 0xffffffff);
+        rgb->Unlock();
+        rgb->Release();
+    }
+
     file[1 + 27] = 0x200 | 0xfc00;          // cube map
     CD3D11Texture* cube = CD3D11Texture::CreateFromDDS(g_device, file, 128 + 6 * 16);
     CHECK(cube != NULL && !cube->Is2D());

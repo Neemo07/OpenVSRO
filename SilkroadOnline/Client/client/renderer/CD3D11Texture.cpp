@@ -197,6 +197,49 @@ namespace
         return static_cast<BYTE>((static_cast<unsigned __int64>((texel & mask) >> shift) * 255 +
                                   max / 2) / max);
     }
+
+    struct ChannelTable
+    {
+        BYTE value[256];
+        DWORD shift;
+    };
+
+    // The 256-entry form of Channel() for masks that span at most 8 bits.
+    bool BuildChannelTable(ChannelTable* table, DWORD mask)
+    {
+        memset(table->value, 0, sizeof(table->value));
+        table->shift = 0;
+        if (!mask)
+            return true;
+        while (!((mask >> table->shift) & 1))
+            ++table->shift;
+        const DWORD max = mask >> table->shift;
+        if (max > 255)
+            return false;
+        for (DWORD v = 0; v <= max; ++v)
+            table->value[v] = static_cast<BYTE>((v * 255 + max / 2) / max);
+        return true;
+    }
+
+    // Expands 16-bit masked colour texels to A8R8G8B8/X8R8G8B8; false when Channel() is needed.
+    bool Convert16Bit(const BYTE* from, size_t texels, DWORD r, DWORD g, DWORD b, DWORD a, DWORD* to)
+    {
+        ChannelTable table[4];
+        if (!BuildChannelTable(&table[0], r) || !BuildChannelTable(&table[1], g) ||
+            !BuildChannelTable(&table[2], b) || !BuildChannelTable(&table[3], a))
+            return false;
+        for (size_t i = 0; i < texels; ++i)
+        {
+            WORD texel;
+            memcpy(&texel, from + i * 2, sizeof(texel));
+            const DWORD alpha = a ? table[3].value[(texel & a) >> table[3].shift] : 0xff;
+            to[i] = (alpha << 24) |
+                    (static_cast<DWORD>(table[0].value[(texel & r) >> table[0].shift]) << 16) |
+                    (static_cast<DWORD>(table[1].value[(texel & g) >> table[1].shift]) << 8) |
+                    table[2].value[(texel & b) >> table[2].shift];
+        }
+        return true;
+    }
 }
 
 CD3D11Texture::CD3D11Texture()
@@ -378,13 +421,16 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
             const UINT bytes = convertBytes ? convertBytes : blockBytes;
             if (!(flags & DDPF_RGB_FLAG) || texels.size() * bytes > left)
                 return NULL;
-            const BYTE* from = source;
-            for (size_t i = 0; i < texels.size(); ++i, from += bytes)
+            if (bytes != 2 || !Convert16Bit(source, texels.size(), r, g, b, a, &texels[0]))
             {
-                DWORD texel = 0;
-                memcpy(&texel, from, bytes);
-                texels[i] = (a ? static_cast<DWORD>(Channel(texel, a)) << 24 : 0xff000000u) |
-                            (Channel(texel, r) << 16) | (Channel(texel, g) << 8) | Channel(texel, b);
+                const BYTE* from = source;
+                for (size_t i = 0; i < texels.size(); ++i, from += bytes)
+                {
+                    DWORD texel = 0;
+                    memcpy(&texel, from, bytes);
+                    texels[i] = (a ? static_cast<DWORD>(Channel(texel, a)) << 24 : 0xff000000u) |
+                                (Channel(texel, r) << 16) | (Channel(texel, g) << 8) | Channel(texel, b);
+                }
             }
             format = a ? D3DFMT_A8R8G8B8 : D3DFMT_X8R8G8B8;
         }
@@ -510,13 +556,16 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
                         good = false;
                         break;
                     }
-                    const BYTE* from = source;
-                    for (size_t i = 0; i < texels; ++i, from += convertBytes)
+                    if (convertBytes != 2 || !Convert16Bit(source, texels, r, g, b, a, made))
                     {
-                        DWORD texel = 0;
-                        memcpy(&texel, from, convertBytes);
-                        made[i] = (a ? static_cast<DWORD>(Channel(texel, a)) << 24 : 0xff000000u) |
-                                  (Channel(texel, r) << 16) | (Channel(texel, g) << 8) | Channel(texel, b);
+                        const BYTE* from = source;
+                        for (size_t i = 0; i < texels; ++i, from += convertBytes)
+                        {
+                            DWORD texel = 0;
+                            memcpy(&texel, from, convertBytes);
+                            made[i] = (a ? static_cast<DWORD>(Channel(texel, a)) << 24 : 0xff000000u) |
+                                      (Channel(texel, r) << 16) | (Channel(texel, g) << 8) | Channel(texel, b);
+                        }
                     }
                     upload = reinterpret_cast<const BYTE*>(made);
                 }
