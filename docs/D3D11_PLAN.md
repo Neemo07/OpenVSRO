@@ -456,8 +456,70 @@ throughout.
   (X:6434 Y:1098 -> X:6397 Y:1128) and Lake Forest (X:6672 Y:479 ->
   X:6715 Y:458); dx9 sanity route completed, gold 707, Jangan X:6433 Y:1146,
   Lake Forest X:6626 Y:484; client restored to backup hash `DF286212...`.
-- **Next Phase 2 targets (measured, not yet done):** `PrepareObjects`
-  loading cost (1.1 s town entry), `PrepareRegionArea` total, cell
+- **Profiling round 2 (textures and DDS; temporary, removed before commit):**
+  dx11-only QPC timers in `DDJTexture.cpp` (`CreateTextureFromDDJStream`)
+  and `CD3D11Texture::CreateFromDDS` (decode/create2d/srv/update/half/bits/
+  keep), logging calls that reached 0.5 ms on the same route.
+  - Per phase main-thread `TEX` (tid 3456) and worker `TEXW` (tid 12792):
+    pre-login 1747 calls / 4144.2 ms (read 1975.3, create 2149.7; 1573
+    distinct paths); town entry 750 / 1201.6 ms (read 593.8, create 601.6)
+    plus 15 worker calls / 59.6 ms; field entry 5 / 74.9 ms plus 2 worker
+    calls / 11.0 ms. Worker path total over the route: 34 calls / 130.5 ms.
+    All 765 town-entry load paths are distinct, so the repeated 128x128 and
+    256x256 loads are different lightmaps/materials, not duplicate cache
+    misses.
+  - Town-entry DDS breakdown (416 calls, 398 ms): decode 57.0, create2d
+    54.2, srv 4.0, alloc 12.6, update 126.0, half 66.5, bits 5.9, keep 27.8;
+    residual 44.1 ms is 41.6 ms in one 1024x768 loading screen (generic
+    per-texel `Channel()` conversion). `gen=1` (full chain): 372 calls /
+    325.9 ms, of which 272 are 128x128 A8R8G8B8 -> DXGI 87 = 167.7 ms
+    (decode 20.5, create2d 32.0, update 71.0, half 30.2, keep 6.3);
+    `gen=0`: 44 calls / 72.1 ms. Pre-login DDS: 706 calls / 1596.8 ms
+    (gen=1 441 / 1214.1; gen=0 265 / 382.8; decode 300.1, update 507.8,
+    half 276.5, keep 123.5).
+  - The five 1024x768 16-bit loading screens (`loading_charactercustom_europe`,
+    `loading_charactercustom`, `loading_europe_1`, `loading_zangan`,
+    `loading_china_1`) cost 71-81 ms each = read 29-37 + create 41-50 ms;
+    the untimed per-texel `Channel()` loop accounts for 38-47 ms of each
+    create.
+  - `SDDJRecord::nSize` is never populated, so `GetImageSize()` reads stale
+    scratch bytes (logged as 4294967288 for many records) and the size
+    bounds in `CreateFromDDS` do not catch truncated data in practice.
+    Observed, not fixed yet.
+- **Optimization `c057a39b` (dx11 only):** `CD3D11Texture::CreateFromDDS`
+  creates full-chain 32-bit 2D textures with `D3D11_BIND_RENDER_TARGET` +
+  `D3D11_RESOURCE_MISC_GENERATE_MIPS`, uploads only level 0, and calls
+  `GenerateMips` instead of halving and uploading every level on the CPU.
+  The worker-thread loader passes `allowGpuMips=false` and keeps the CPU
+  chain (it shares the immediate context with the render thread). dx9
+  callers and the dx9 build path are untouched.
+- **Texture timing after (profiled opt build, same route):** town-entry
+  main-thread create 601.6 -> 290.9 ms; 118 fewer calls cleared the 0.5 ms
+  log threshold (each now < 0.5 ms), so the saving is at least ~252 ms.
+  Same-count groups: 256x256 create 110.8 -> 52.3 ms (n=100), 512x512
+  32.2 -> 18.9 ms (n=40); 128x128 create 294.9 -> 95.6 ms (n 438 -> 325;
+  at least ~143 ms saved after allowing < 0.5 ms for the 113 dropped
+  calls). Pre-login logged create 2149.7 -> 1231.5 ms (n 1747 -> 1093;
+  lower bound ~591 ms if the dropped 654 calls are the same set). The
+  field-entry 1024x768 loading screen stayed flat (create 43.3 -> 48.9 ms,
+  no mip chain; run noise).
+- **Paired route A/B (final build, frame CSV):** machine noise still
+  dominates. Adjacent pair (base 12:01 / opt 12:03): overall p95 62.16 ->
+  59.90 ms, >50 ms 340 -> 416; town entry max 172.8 -> 187.6 ms, p95
+  66.05 -> 62.68; field entry p95 63.07 -> 63.74. Earlier opt runs
+  (11:55 / 11:57): overall p95 62.05 / 56.47 ms, >50 ms 353 / 350.
+  Frame CSV cannot isolate a ~0.25 s loading-loop saving on this machine;
+  the texture timing above is the evidence.
+- **In-world check (final build):** dx11 visual route at 12:06 shows intact
+  terrain/textures in Jangan (X:6435 Y:1096) and Lake Forest (X:6672 Y:479
+  -> X:6716 Y:472), gold 707, no `dx11_shader_errors.log`. Unit tests:
+  `D3D11StateTest` (2x2 mip average, DXT chain), `D3D11RendererTest`,
+  `D3D11EffectsTest` 26/26 passed. dx9 route at 11:59 completed all markers
+  and restored hash `DF2862122551F79556A6F0404EABFEFF9A8FD27ABCA34EE93ED80B008B735C3F`.
+- **Next Phase 2 targets (measured, not yet done):** fast 16-bit
+  R5G6B5/X1R5G5B5 conversion for the five loading screens (~40-47 ms each,
+  ~200-235 ms per route); `SDDJRecord::nSize` correctness; `PrepareObjects`
+  loading cost (~1.1 s town entry), `PrepareRegionArea` total, cell
   rasterize/acquire (~15 ms), steady render 3D ~46 ms and 2D ~13 ms per
   frame.
 
