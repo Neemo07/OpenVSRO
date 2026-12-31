@@ -953,6 +953,40 @@ throughout.
   installed client restored to `DF286212...`. Clean dx9 build hash
   `A0A85CA5...` completed all route markers at 19:38-19:40 (dx9 does not
   write the dx11 frame CSV) and restored the same backup hash.
+- **Profiling round 18 (`CD3D11Buffer::Create` static copy allocation;
+  temporary dx11-only `Dx11BufProf.h`, timers in `CD3D11Buffer.cpp` and an
+  `SWorld.cpp` area scope, removed before the code commit):** same route,
+  14 AREA calls. Before (`bufprof18a`, profile build `2457DF26...`):
+  `create` 60.70 ms / 16,538 buffers, of which static `calloc` 55.00 ms
+  for 147,906,956 bytes (6,287 vertex buffers / 79,094,240 bytes and
+  10,251 index buffers / 68,812,716 bytes); every static buffer took
+  exactly one whole-buffer lock (16,538 locks / 16,538 whole-buffer,
+  0 partial), and no buffer was realized inside these scopes (realize
+  counters 0), so the whole-buffer lock precedes any realization there.
+  Dynamic creation and fallback zeroing were 0 in these scopes.
+- **Optimization `5ca73c5e` (dx11 only):** static system copies are
+  allocated with `malloc`; a whole-buffer `Lock` marks the caller write as
+  covering every byte, while a partial first lock or a first `Realize`
+  without one still `memset`s the buffer to zero before it can be observed
+  (`m_zeroFilled` / `m_fullLock`). The original `calloc` semantics remain
+  for unobserved or partially written bytes.
+- **Buffer creation timing after (instrumented `bufprof18b`, profile build
+  `789E2B2B...`):** identical counts and bytes (16,538 buffers, 147,906,956
+  bytes; 6,287 / 10,251; 16,538 whole-buffer locks, 0 partial): `create`
+  60.70 -> 26.04 ms (-34.66, -57.1%), static allocation 55.00 -> 21.26 ms
+  (-33.74, -61.3%); fallback zero-fills 0 / 0 bytes. Realisation still
+  occurs outside the area scopes.
+- **Unit tests:** clean dx11 build after removing the temporary timers:
+  `D3D11RendererTest`, `D3D11StateTest` and `D3D11EffectsTest` all exited
+  0 (EffectsTest 26 cases, 0 failures).
+- **In-world check (final build, clean dx11 hash `FC3997EF...`):** dx11
+  visual route `round18vis4` at 20:12-20:14 (spawn, Jangan with move, Lake
+  Forest with move; 10 shots) all gold 707, no `dx11_shader_errors.log`;
+  earlier runs of this same hash hit 1-2 known world-only GDI capture frames
+  while normal shots in the same process showed the UI and character;
+  installed client restored to `DF286212...`. Clean dx9 build hash
+  `40D3FA65...` completed all route markers at 20:10-20:12 (dx9 does not
+  write the dx11 frame CSV) and restored the same backup hash.
 - **Next Phase 2 targets (measured, not yet done):** `PrepareObjects`
   texture loading now split as archive record read 676.47 ms vs dx11
   `CreateFromDDS` 651.62 ms (decode 196.35 incl. DXT 139.61, create 232.01,
@@ -961,14 +995,13 @@ throughout.
   `LoadCompoundArchive` `.d` loads (`545A` 162.83 ms / 16); object
   `BuildRenderBuffers` remaining: `mesh` conversion 23.10 ms / 1.1M verts,
   `fill` 19.48 ms, `idx` 7.10 ms, skinned loop 1.53 ms / 22,795 verts and
-  weighted remap 2.27 ms / 30 calls;
-  static-buffer `CD3D11Buffer::Create` `calloc` 48.7-58.1 ms / ~20k buffers
-  (~160 MB, dominated by terrain blocks); `PrepareRegionArea` non-texture
-  work (block reads, mesh reads, terrain atlas fill); shared
-  `GFXFileManager.dll` read path (loading screens ~31-38 ms read each;
-  needs approval); `SDDJRecord::nSize` correctness; cell
-  rasterize/acquire (~15 ms), steady render 3D ~46 ms and 2D ~13 ms per
-  frame.
+  weighted remap 2.27 ms / 30 calls; static-buffer allocation remaining
+  `malloc` 21.26 ms / 16,538 buffers (147.9 MB) in region preparation;
+  `PrepareRegionArea` non-texture work (block reads, mesh reads, terrain
+  atlas fill); shared `GFXFileManager.dll` read path (loading screens
+  ~31-38 ms read each; needs approval); `SDDJRecord::nSize` correctness;
+  cell rasterize/acquire (~15 ms), steady render 3D ~46 ms and 2D ~13 ms
+  per frame.
 
 ## 8. Explicitly untouched
 
