@@ -516,9 +516,28 @@ throughout.
   `D3D11StateTest` (2x2 mip average, DXT chain), `D3D11RendererTest`,
   `D3D11EffectsTest` 26/26 passed. dx9 route at 11:59 completed all markers
   and restored hash `DF2862122551F79556A6F0404EABFEFF9A8FD27ABCA34EE93ED80B008B735C3F`.
-- **Next Phase 2 targets (measured, not yet done):** fast 16-bit
-  R5G6B5/X1R5G5B5 conversion for the five loading screens (~40-47 ms each,
-  ~200-235 ms per route); `SDDJRecord::nSize` correctness; `PrepareObjects`
+- **Optimization `85cb0240` (dx11 only):** `CD3D11Texture::CreateFromDDS`
+  expands 16-bit masked RGB texels through per-channel lookup tables using
+  `Channel()`'s exact rounding, instead of a per-texel `Channel()` call loop
+  for every channel. Masks wider than 8 bits and non-16-bit widths keep the
+  old loop. `D3D11StateTest` gained an exact R5G6B5 case: 5-bit 3 expands to
+  25 and 6-bit 15 to 61 (Channel() rounding, not bit replication's 24/60).
+- **Texture timing after (temporary profiler removed before commit):** the
+  five 1024x768 loading screens expand in 5.44-7.74 ms each, down from
+  40.5-50.3 ms in the baseline profiling run; summed create over the five
+  screens 227.2 -> 34.7 ms (~192 ms per route). `loading_zangan` example:
+  create 43.74 -> 5.44 ms, total 80.61 -> 43.44 ms (read 36.85 -> 38.00 ms,
+  so the shared `GFXFileManager.dll` read is now most of the load).
+- **In-world check (final build):** dx11 visual route at 12:20 shows intact
+  terrain/textures in Lake Forest spawn (X:6689 Y:625), Jangan (X:6430
+  Y:1096) and Lake Forest move (X:6682 Y:488), gold 707, no
+  `dx11_shader_errors.log`. Unit tests: `D3D11StateTest` (including the new
+  R5G6B5 case), `D3D11RendererTest`, `D3D11EffectsTest` 26/26 passed. dx9
+  route at 12:22 completed all markers; restored hash
+  `DF2862122551F79556A6F0404EABFEFF9A8FD27ABCA34EE93ED80B008B735C3F`.
+- **Next Phase 2 targets (measured, not yet done):** `SDDJRecord::nSize`
+  correctness; shared `GFXFileManager.dll` read path (loading screens are
+  ~31-38 ms of read each; needs approval to touch shared DLL); `PrepareObjects`
   loading cost (~1.1 s town entry), `PrepareRegionArea` total, cell
   rasterize/acquire (~15 ms), steady render 3D ~46 ms and 2D ~13 ms per
   frame.
