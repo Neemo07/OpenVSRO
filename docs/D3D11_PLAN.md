@@ -364,6 +364,46 @@ throughout.
     human click-through in both builds is needed.
   - *Dungeon*: not re-captured in this Phase 1 pass (no scripted route).
 
+### Phase 2 baseline (2026-12-31)
+
+- **Instrumentation:** `125f0e70` added the dx11 QPC ring buffer + opt-in
+  CSV log (`OPENVSRO_DX11_FRAME_LOG`). `fbf8afaa` aligned the `# start=` header
+  with the first `Present()` (same clock as `t_ms`) and flushes every frame so
+  force-kill loses no tail. Verified in-world on dx11 and dx9: last logged
+  frame lands within ~50 ms of the kill marker.
+- **Route:** launch `Silkroad.exe` → Start → log in (`1`/`1`) → wait for HUD
+  gold → `/TimeOff` `/Day` `/Clear` → `/GoTown` (server `ReturnToTown`, Jangan)
+  → 10 s wait → hold `VK_UP` 4 s → `/PosTo 169 94 1441.1 22.0 958.2` (Lake
+  Forest) → 10 s wait → hold `VK_UP` 4 s → force-kill. Phase markers are local
+  timestamps mapped to the CSV via `# start= + t_ms`. Route verified with
+  screenshots (dx11 Jangan X:6434 Y:1097 → X:6476 Y:1076, Lake Forest X:6672
+  Y:479 → X:6683 Y:487; dx9 Jangan X:6456 Y:1069, Lake Forest X:6710 Y:451).
+- **dx11 baseline (two runs, same script, no screenshots during capture):**
+
+| Phase | Run A (03:34) n / avg / p95 / >50 ms | Run B (03:39) n / avg / p95 / >50 ms |
+|---|---|---|
+| Overall log | 1529 / 50.09 / 63.56 / 386 | 2216 / 33.40 / 60.11 / 396 |
+| Login/startup (first Present → HUD) | 625 / 46.86 / 60.01 / 56 | 627 / 43.61 / 49.95 / 31 |
+| Town entry (`/GoTown` send → ready) | 198 / 56.77 / 95.10 / 77 | 210 / 53.56 / 66.43 / 127 |
+| Town run (4 s `VK_UP`) | 76 / 52.88 / 59.82 / 58 | 73 / 55.41 / 67.53 / 54 |
+| Field entry (`/PosTo` send → ready) | 246 / 48.69 / 58.65 / 55 | 923 / 12.99 / 50.98 / 56 |
+| Field run (4 s `VK_UP`) | 71 / 56.53 / 68.26 / 57 | 83 / 48.63 / 53.82 / 24 |
+
+  - Steady world runs around 20–21 fps (48–57 ms avg). Login has the largest
+    stalls: 6.69 s / 6.26 s startup freeze and 1.83 s / 1.40 s + 1.80 s /
+    0.56 s char/world-load hitches. Town entry peaks at 273 / 190 ms; field
+    entry peaks at 173 / 161 ms.
+  - Run B shows ~4 s of ~5 ms frames on the field loading screen (~200 fps),
+    which pulls its `field_entry` avg to 12.99 ms and overall avg to 33.40 ms;
+    Run A's field loading stayed at ~47 ms. Compare p95, `>50` counts, and
+    steady-world phases for before/after; overall avg is sensitive to loading
+    screen duration.
+- **dx9 sanity:** same script route on the dx9 build completed without crash
+  or error, markers matched the same cadence, and screenshots confirmed Jangan
+  and Lake Forest movement. No dx9 timing log (dx11-only instrumentation).
+  Client directory restored to the user backup hash
+  `DF2862122551F79556A6F0404EABFEFF9A8FD27ABCA34EE93ED80B008B735C3F`.
+
 ## 8. Explicitly untouched
 
 Phase 1 BSLib MemPool (`JMX_Library/EngineCommon/MemPool.h`, `CMemPool`/`CAllocPool`/
