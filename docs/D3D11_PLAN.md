@@ -912,6 +912,47 @@ throughout.
   installed client restored to `DF286212...`. Clean dx9 build hash
   `3892B918...` completed all route markers at 17:54-17:55 (dx9 does not
   write the dx11 frame CSV) and restored the same backup hash.
+- **Profiling round 17 (skinned socket and palette lookups; temporary
+  dx11-only `Dx11SkinProf.h` and timers/counters in `CResObject.cpp`,
+  `MeshDataBlock.cpp`/`.h`, `SWorld.cpp`, removed before the code commit):**
+  same route, 14 AREA calls; skinned work counts were stable across runs
+  (62 skinned loops / 22,795 vertices, 26,381 `BuildSkinnedVertex` calls,
+  29,501 influences, 386 palette additions, 30 weighted remaps). Before
+  (`skinprof17a`, profile build `C9B3C016...`): `brb` 94.04 ms, `skLoop`
+  9.06 ms, `build` 9.83 ms, `findSock` 4.90 ms for 29,501 lookups scanning
+  936,167 sockets (~31.7 candidates each), `findBone` 1.72 ms for 29,367
+  lookups scanning 324,569 palette entries (~11.1 each), palette append
+  0.30 ms, weighted remap `remapW` 4.31 ms.
+- **Optimization `b714e4d0` (dx11 only):** `SkinnedLookupCache` resolves
+  each mesh bone name once against the branch sockets and caches the palette
+  slot per skeleton socket index; `BuildSkinnedVertex` reads the cached
+  socket index and slot, falling back to `FindBoneBySocket` and palette
+  insertion only on a miss. Used by `ConvertMeshVerticesAndPalette`
+  (`KIND_SKINNED`) and `RemapWeightedMeshTriangles`; dx9 keeps the original
+  per-influence lookups.
+- **Skinned lookup timing after (instrumented `skinprof17b`, profile build
+  `B07883F8...`):** same skinned counts; `skLoop` 9.06 -> 3.10 ms, `build`
+  9.83 -> 1.98 ms, `remapW` 4.31 -> 2.66 ms; `findSock` 4.90 -> 0.13 ms
+  (410 name lookups scanning 9,701 sockets), `findBone` 1.72 -> 0.03 ms
+  (404 lookups scanning 2,468 entries), palette additions 386 unchanged
+  (`pal` 0.30 -> 0.60 ms); `brb` 94.04 -> 93.59 ms (calls differed 7,607
+  vs 7,684, so whole-function change is not claimed). No-inner-timer A/B
+  pair with identical outer counts (`brb` 7,601 calls, `skLoop` 62 /
+  22,795 verts, `remapW` 30, `build` 26,381, influences 29,501): before
+  `skinouter17before` (profile build `B73E3754...`) `skLoop` 6.73 ms,
+  `remapW` 3.26 ms, `brb` 90.11 ms; after `skinouter17after` (profile
+  build `F5FA0AC7...`) `skLoop` 1.53 ms (-5.20, -77.3%), `remapW` 2.27 ms
+  (-0.99, -30.4%), `brb` 85.57 ms (-4.54, -5.0%; other `brb` work
+  varies between runs). No steady-frame claim.
+- **Unit tests:** clean dx11 build after removing the temporary timers:
+  `D3D11RendererTest`, `D3D11StateTest` and `D3D11EffectsTest` all exited
+  0 (EffectsTest 26 cases, 0 failures).
+- **In-world check (final build, clean dx11 hash `DD77720B...`):** dx11
+  visual route `round17vis` at 19:35-19:37 (spawn, Jangan with move, Lake
+  Forest with move; 10 shots) all gold 707, no `dx11_shader_errors.log`;
+  installed client restored to `DF286212...`. Clean dx9 build hash
+  `A0A85CA5...` completed all route markers at 19:38-19:40 (dx9 does not
+  write the dx11 frame CSV) and restored the same backup hash.
 - **Next Phase 2 targets (measured, not yet done):** `PrepareObjects`
   texture loading now split as archive record read 676.47 ms vs dx11
   `CreateFromDDS` 651.62 ms (decode 196.35 incl. DXT 139.61, create 232.01,
@@ -919,8 +960,8 @@ throughout.
   14.35); mesh payload reads (`pm data` 163.60 ms) and `pm hdr` 67.96 ms;
   `LoadCompoundArchive` `.d` loads (`545A` 162.83 ms / 16); object
   `BuildRenderBuffers` remaining: `mesh` conversion 23.10 ms / 1.1M verts,
-  `fill` 19.48 ms, `idx` 7.10 ms, `sk` 5.47 ms, and skinned remap lookups
-  from round 15 (`findSock` 10.1-11.6 ms, `findBone` 2.7-3.3 ms);
+  `fill` 19.48 ms, `idx` 7.10 ms, skinned loop 1.53 ms / 22,795 verts and
+  weighted remap 2.27 ms / 30 calls;
   static-buffer `CD3D11Buffer::Create` `calloc` 48.7-58.1 ms / ~20k buffers
   (~160 MB, dominated by terrain blocks); `PrepareRegionArea` non-texture
   work (block reads, mesh reads, terrain atlas fill); shared
