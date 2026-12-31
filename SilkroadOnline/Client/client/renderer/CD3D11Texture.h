@@ -5,10 +5,11 @@
 #include <d3d11.h>
 
 // The D3D11 counterpart of the texture operations in GfxTexture.h: a managed-pool style 2D texture.
-// The client locks a texture at any time and expects the old texels to still be there, so a copy of
-// the top level stays in system memory; Unlock uploads it. Only the top level can be locked, which is
-// all the client ever does. Render targets, cube maps and volumes cannot be locked. Not used by the
-// game yet (see GfxTexture.h).
+// The client locks a texture at any time and expects the old texels to still be there; Unlock uploads
+// them back. Empty textures keep a system-memory copy from creation, while DDS textures copy their
+// top level from the GPU on the first Lock. Only the top level can be locked, which is all the client
+// ever does. Render targets, cube maps and volumes cannot be locked. Not used by the game yet (see
+// GfxTexture.h).
 class CD3D11Texture
 {
 public:
@@ -53,6 +54,7 @@ private:
     ~CD3D11Texture();
     CD3D11Texture(const CD3D11Texture&);                // not defined
     CD3D11Texture& operator=(const CD3D11Texture&);     // not defined
+    bool EnsureBits();                                  // top-level readback for a DDS texture
 
     LONG m_references;
     DWORD m_lod;
@@ -62,6 +64,7 @@ private:
     ID3D11RenderTargetView* m_target;
     ID3D11Texture3D* m_volume;
     bool m_is2D;
+    bool m_lockOnDemand;        // DDS texture whose top level is copied from the GPU on first Lock
     BYTE* m_bits;               // top level, m_pitch bytes per row of texels (DXT: of blocks)
     UINT m_width;
     UINT m_height;

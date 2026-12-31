@@ -259,6 +259,35 @@ static void CheckTextures(CD3D11StateMgr& states)
     CHECK_PIXEL(32, 32, 0x800000);
     states.SetTexture(0, NULL);
     chain->Release();
+    // A raw DXT texture keeps its blocks: the first Lock reads the top level back, and Unlock
+    // uploads an edited block.
+    CD3D11Texture* compressed = CD3D11Texture::CreateFromDDS(g_device, dxt, 128 + 32);
+    CHECK(compressed != NULL && compressed->Format() == D3DFMT_DXT1);
+    if (compressed)
+    {
+        D3DLOCKED_RECT locked;
+        CHECK(SUCCEEDED(compressed->Lock(&locked, NULL)));
+        const BYTE* blocks = reinterpret_cast<const BYTE*>(&dxt[32]);
+        CHECK(memcmp(locked.pBits, blocks, 16) == 0);
+        CHECK(memcmp(static_cast<const BYTE*>(locked.pBits) + locked.Pitch, blocks + 16, 16) == 0);
+        for (int row = 0; row < 2; ++row)
+        {
+            DWORD* rowBlocks = reinterpret_cast<DWORD*>(static_cast<BYTE*>(locked.pBits) + row * locked.Pitch);
+            for (int block = 0; block < 2; ++block)
+            {
+                rowBlocks[2 * block] = 0x07e007e0;      // c0 = c1 = green
+                rowBlocks[2 * block + 1] = 0;           // all four texels use c0
+            }
+        }
+        CHECK(SUCCEEDED(compressed->Unlock()));
+        states.ResetStates();
+        states.SetTexture(0, compressed);
+        Fill(states, 0xffffffff, true);
+        CHECK_PIXEL(32, 32, 0x00ff00);
+        states.SetTexture(0, NULL);
+        compressed->Release();
+    }
+
     dxt[1 + 20] = D3DFMT_DXT2;
     CD3D11Texture* premultiplied = CD3D11Texture::CreateFromDDS(g_device, dxt, 128 + 32);
     CHECK(premultiplied == NULL);                       // four 16-byte blocks need 64 bytes
@@ -377,13 +406,20 @@ static void CheckTextures(CD3D11StateMgr& states)
     {
         D3DLOCKED_RECT locked;
         CHECK(SUCCEEDED(rgb->Lock(&locked, NULL)));
-        const DWORD* row0 = reinterpret_cast<const DWORD*>(locked.pBits);
+        DWORD* row0 = reinterpret_cast<DWORD*>(locked.pBits);
         const DWORD* row1 = reinterpret_cast<const DWORD*>(static_cast<BYTE*>(locked.pBits) + locked.Pitch);
         CHECK(row0[0] == 0xff190000);
         CHECK(row0[1] == 0xff003d00);
         CHECK(row1[0] == 0xff000019);
         CHECK(row1[1] == 0xffffffff);
-        rgb->Unlock();
+        // A loaded texture's first Lock reads the top level back; its Unlock uploads edits.
+        row0[0] = 0xffff0000;
+        CHECK(SUCCEEDED(rgb->Unlock()));
+        states.ResetStates();
+        states.SetTexture(0, rgb);
+        Fill(states, 0xffffffff, true);
+        CHECK_PIXEL(16, 16, 0xff0000);
+        states.SetTexture(0, NULL);
         rgb->Release();
     }
 
@@ -391,6 +427,8 @@ static void CheckTextures(CD3D11StateMgr& states)
     CD3D11Texture* cube = CD3D11Texture::CreateFromDDS(g_device, file, 128 + 6 * 16);
     CHECK(cube != NULL && !cube->Is2D());
     CHECK(states.SetTexture(0, cube) == E_NOTIMPL);
+    D3DLOCKED_RECT rejected;
+    CHECK(cube && cube->Lock(&rejected, NULL) == E_UNEXPECTED);
     CHECK(CD3D11Texture::CreateFromDDS(g_device, file, 128 + 6 * 16 - 1) == NULL);
     if (cube)
         cube->Release();
@@ -399,6 +437,7 @@ static void CheckTextures(CD3D11StateMgr& states)
     file[1 + 5] = 2;
     CD3D11Texture* volume = CD3D11Texture::CreateFromDDS(g_device, file, 128 + 2 * 16);
     CHECK(volume != NULL && !volume->Is2D() && volume->View() != NULL);
+    CHECK(volume && volume->Lock(&rejected, NULL) == E_UNEXPECTED);
     if (volume)
         volume->Release();
 }

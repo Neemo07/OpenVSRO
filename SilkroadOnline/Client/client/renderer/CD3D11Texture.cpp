@@ -309,7 +309,7 @@ namespace
 
 CD3D11Texture::CD3D11Texture()
     : m_references(1), m_lod(0), m_context(NULL), m_texture(NULL), m_view(NULL), m_target(NULL), m_volume(NULL), m_is2D(true),
-      m_bits(NULL), m_width(0), m_height(0),
+      m_lockOnDemand(false), m_bits(NULL), m_width(0), m_height(0),
       m_pitch(0), m_blockSide(1), m_blockBytes(0), m_format(D3DFMT_UNKNOWN), m_locked(false)
 {
 }
@@ -537,6 +537,8 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
     result->m_blockBytes = blockBytes;
     result->m_pitch = (width + blockSide - 1) / blockSide * blockBytes;
     result->m_is2D = !cube && !volume;
+    // Only a plain 2D texture can be locked; its top level is read back on the first Lock.
+    result->m_lockOnDemand = result->m_is2D;
 
     HRESULT hr;
     if (volume)
@@ -572,13 +574,6 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
                                       : static_cast<ID3D11Resource*>(result->m_texture);
     if (SUCCEEDED(hr))
         hr = device->CreateShaderResourceView(resource, NULL, &result->m_view);
-    // Only a plain 2D texture keeps a copy and can be locked.
-    if (result->m_is2D)
-    {
-        result->m_bits = static_cast<BYTE*>(calloc((height + blockSide - 1) / blockSide, result->m_pitch));
-        if (!result->m_bits)
-            hr = E_OUTOFMEMORY;
-    }
     if (FAILED(hr))
     {
         delete result;
@@ -650,8 +645,6 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
             }
 
             result->m_context->UpdateSubresource(resource, level + face * levels, NULL, upload, pitch, slice);
-            if (level == 0 && result->m_bits)
-                memcpy(result->m_bits, upload, slice);
             if (!gpuMips && generate && level + 1 < levels)
             {
                 DWORD* keep = static_cast<DWORD*>(malloc(slice));
@@ -740,6 +733,48 @@ HRESULT CD3D11Texture::GetSurfaceLevel(UINT level, CD3D11Surface** surface)
     return *surface ? S_OK : E_FAIL;
 }
 
+bool CD3D11Texture::EnsureBits()
+{
+    if (m_bits)
+        return true;
+    if (!m_texture || !m_context || !m_is2D)
+        return false;
+    // A GPU texture cannot be mapped: copy its top level into a staging texture and read that.
+    D3D11_TEXTURE2D_DESC desc;
+    m_texture->GetDesc(&desc);
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.MiscFlags = 0;
+    ID3D11Device* device = NULL;
+    m_texture->GetDevice(&device);
+    ID3D11Texture2D* staging = NULL;
+    HRESULT hr = device ? device->CreateTexture2D(&desc, NULL, &staging) : E_FAIL;
+    if (device)
+        device->Release();
+    if (FAILED(hr))
+        return false;
+    m_context->CopySubresourceRegion(staging, 0, 0, 0, 0, m_texture, 0, NULL);
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    hr = m_context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped);
+    if (SUCCEEDED(hr))
+    {
+        const UINT rows = (m_height + m_blockSide - 1) / m_blockSide;
+        m_bits = static_cast<BYTE*>(malloc(static_cast<size_t>(rows) * m_pitch));
+        if (m_bits)
+        {
+            for (UINT y = 0; y < rows; ++y)
+                memcpy(m_bits + y * m_pitch,
+                       static_cast<const BYTE*>(mapped.pData) + y * mapped.RowPitch, m_pitch);
+        }
+        m_context->Unmap(staging, 0);
+    }
+    staging->Release();
+    return m_bits != NULL;
+}
+
 HRESULT CD3D11Texture::LockRect(UINT level, D3DLOCKED_RECT* locked, const RECT* rect, DWORD)
 {
     return level ? D3DERR_INVALIDCALL : Lock(locked, rect);
@@ -752,7 +787,7 @@ HRESULT CD3D11Texture::UnlockRect(UINT level)
 
 HRESULT CD3D11Texture::Lock(D3DLOCKED_RECT* locked, const RECT* rect)
 {
-    if (!locked || m_locked || !m_bits)
+    if (!locked || m_locked || (!m_bits && !m_lockOnDemand))
         return E_UNEXPECTED;
     // Only the origin of the rect matters: the whole level is uploaded on Unlock. (The font code
     // passes a width as rect->right, which D3D9 accepts.)
@@ -761,6 +796,8 @@ HRESULT CD3D11Texture::Lock(D3DLOCKED_RECT* locked, const RECT* rect)
     if (left < 0 || top < 0 || static_cast<UINT>(left) >= m_width ||
         static_cast<UINT>(top) >= m_height || left % m_blockSide || top % m_blockSide)
         return E_INVALIDARG;
+    if (!m_bits && !EnsureBits())
+        return E_UNEXPECTED;
     locked->Pitch = m_pitch;
     locked->pBits = m_bits + top / m_blockSide * m_pitch + left / m_blockSide * m_blockBytes;
     m_locked = true;
