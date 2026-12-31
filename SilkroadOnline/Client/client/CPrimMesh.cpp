@@ -401,6 +401,55 @@ int CPrimMesh::LoadNavigationMesh(CJArchiveFm& ar, const PrimMeshHeader& hdr)
     return 1;
 }
 
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+namespace
+{
+    static_assert(sizeof(CPrimMesh::Elem6) == 3 * sizeof(unsigned short),
+                  "Elem6 must be three packed 16-bit corners");
+    static_assert(offsetof(CPrimMesh::Elem6, a) == 0 && offsetof(CPrimMesh::Elem6, b) == 2 &&
+                      offsetof(CPrimMesh::Elem6, c) == 4,
+                  "Elem6 corner offsets");
+
+    // Builds one LOD index list. Cut is the first collapsed vertex index; when cut is at or
+    // past the end of the vertex list no corner can collapse and the level is the triangle list.
+    template <class TVertVec>
+    void BuildLodIndexLevel(LVector<unsigned short>::Type& out,
+                            const LVector<CPrimMesh::Elem6>::Type& tris,
+                            const TVertVec& verts, int triangleCount, int cut)
+    {
+        int remainingTris = triangleCount;
+        for (int v = (int)verts.size() - 1; v >= cut; --v)
+            remainingTris -= verts[v].collapseTris;
+
+        out.resize(3 * remainingTris);
+        if (remainingTris <= 0)
+            return;
+
+        const unsigned nStart = cut > 0 ? (unsigned)cut : 0u;
+        if ((size_t)nStart >= verts.size())
+        {
+            memcpy(&out[0], &tris[0], (size_t)remainingTris * sizeof(CPrimMesh::Elem6));
+            return;
+        }
+
+        unsigned short* pOut = &out[0];
+        const size_t nVertCount = verts.size();
+        for (int t = 0; t < remainingTris; ++t)
+        {
+            const CPrimMesh::Elem6& tri = tris[t];
+            const unsigned short aCorner[3] = { tri.a, tri.b, tri.c };
+            for (int c = 0; c < 3; ++c)
+            {
+                unsigned index = (unsigned)(short)aCorner[c];
+                while (index >= nStart && (size_t)index < nVertCount)
+                    index = (unsigned)verts[index].collapseParent;
+                pOut[3 * t + c] = (unsigned short)index;
+            }
+        }
+    }
+}
+#endif
+
 // 0xC1A4A0. Progressive-mesh LOD index tables over the non-skinned (vec44) vertex list.
 // Not in the original (fix): a 0x800-format mesh reaches here with an empty vec44, so the original's
 // m_vec44[index] was out of range (its checked iterator terminates). The collapse walk stops at
@@ -409,7 +458,18 @@ void CPrimMesh::BuildLodIndices()
 {
     int vertexCount   = VertexCount();
     int triangleCount = (int)m_vec6a.size();
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+    m_wideVec[0].resize(3 * triangleCount);
+    if (triangleCount > 0)
+        memcpy(&m_wideVec[0][0], &m_vec6a[0], (size_t)triangleCount * sizeof(Elem6));
 
+    for (int lod = 1; lod < 5; ++lod)
+    {
+        float f   = (4.0f - lod) * 0.25f;
+        int   cut = vertexCount - (int)((1.0 - f) * (double)m_field7C);
+        BuildLodIndexLevel(m_wideVec[lod], m_vec6a, m_vec44, triangleCount, cut);
+    }
+#else
     m_wideVec[0].resize(3 * triangleCount);
     for (int t = 0; t < triangleCount; ++t)
     {
@@ -442,6 +502,7 @@ void CPrimMesh::BuildLodIndices()
             }
         }
     }
+#endif
 }
 
 // 0xC1A7C0. Identical to BuildLodIndices but over the skinned (vec52) vertex list.
@@ -449,7 +510,18 @@ void CPrimMesh::BuildSkinnedLodIndices()
 {
     int vertexCount   = VertexCount();
     int triangleCount = (int)m_vec6a.size();
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+    m_wideVec[0].resize(3 * triangleCount);
+    if (triangleCount > 0)
+        memcpy(&m_wideVec[0][0], &m_vec6a[0], (size_t)triangleCount * sizeof(Elem6));
 
+    for (int lod = 1; lod < 5; ++lod)
+    {
+        float f   = (4.0f - lod) * 0.25f;
+        int   cut = vertexCount - (int)((1.0 - f) * (double)m_field7C);
+        BuildLodIndexLevel(m_wideVec[lod], m_vec6a, m_vec52, triangleCount, cut);
+    }
+#else
     m_wideVec[0].resize(3 * triangleCount);
     for (int t = 0; t < triangleCount; ++t)
     {
@@ -482,6 +554,7 @@ void CPrimMesh::BuildSkinnedLodIndices()
             }
         }
     }
+#endif
 }
 
 // 0xC1AF60. Per-vertex bounds: min == max == the vertex position (the original writes the position
