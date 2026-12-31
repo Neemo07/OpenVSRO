@@ -41,14 +41,6 @@ void CD3D11FrameStats::Initialize()
         m_log = NULL;
         return;
     }
-    SYSTEMTIME st;
-    GetLocalTime(&st);
-    fprintf(m_log, "# start=%04u-%02u-%02u %02u:%02u:%02u.%03u\n",
-            static_cast<unsigned>(st.wYear), static_cast<unsigned>(st.wMonth),
-            static_cast<unsigned>(st.wDay), static_cast<unsigned>(st.wHour),
-            static_cast<unsigned>(st.wMinute), static_cast<unsigned>(st.wSecond),
-            static_cast<unsigned>(st.wMilliseconds));
-    fputs("# frame,t_ms,frame_ms\n", m_log);
 }
 
 void CD3D11FrameStats::Shutdown()
@@ -76,6 +68,20 @@ void CD3D11FrameStats::RecordPresent()
         m_last = now;
         m_start = now;
         m_hasLast = true;
+        if (m_log)
+        {
+            // The start stamp and t_ms share this clock: device creation can precede the first
+            // presented frame by the whole startup load.
+            SYSTEMTIME st;
+            GetLocalTime(&st);
+            fprintf(m_log, "# start=%04u-%02u-%02u %02u:%02u:%02u.%03u\n",
+                    static_cast<unsigned>(st.wYear), static_cast<unsigned>(st.wMonth),
+                    static_cast<unsigned>(st.wDay), static_cast<unsigned>(st.wHour),
+                    static_cast<unsigned>(st.wMinute), static_cast<unsigned>(st.wSecond),
+                    static_cast<unsigned>(st.wMilliseconds));
+            fputs("# frame,t_ms,frame_ms\n", m_log);
+            fflush(m_log);
+        }
         return;
     }
 
@@ -92,8 +98,9 @@ void CD3D11FrameStats::RecordPresent()
     if (m_log)
     {
         fprintf(m_log, "%llu,%.3f,%.3f\n", m_frameIndex, elapsedMs, frameMs);
-        if ((m_frameIndex % 60) == 59)
-            fflush(m_log);
+        // Flush per frame: the client is usually terminated without a clean Shutdown, and a
+        // 60-frame buffer would drop the last seconds of a run.
+        fflush(m_log);
         if ((m_frameIndex % 300) == 299)
             WriteSummary();
     }
