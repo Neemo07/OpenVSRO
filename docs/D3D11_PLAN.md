@@ -404,6 +404,63 @@ throughout.
   Client directory restored to the user backup hash
   `DF2862122551F79556A6F0404EABFEFF9A8FD27ABCA34EE93ED80B008B735C3F`.
 
+### Phase 2 progress (2026-12-31)
+
+- **Temporary profiling (removed before commit):** dx11-only QPC timers
+  around `PrepareRegionArea`, `ApplySpawnPosition`, `LoadRegionWithNeighbours`,
+  `UpdateLoadedRegions`, `PrepareVisibleBlocks`/`CollectVisibleWorldBlocks`,
+  and the `ProcessFrame`/`RenderProcess` phases, on the same route.
+  - Loading work does not show as one stall in the CSV. `PrepareRegionArea`
+    calls `RequestFrameUpdate` per block, so the loading screen renders from
+    inside that loop; the log shows ~50-80 ms loading-screen frames plus a
+    residual post-load frame, not the full ~2 s.
+  - Town entry (`ApplySpawnPosition` 1.90 s): `LoadRegionWithNeighbours`
+    80 ms (`regions` 79 ms); `PrepareRegionArea` 1.82 s (697 blocks):
+    `PrepareObjects` 1128 ms, `BuildTerrainLayer(0)` 265 ms, block acquire
+    171 ms, `PrepareNearObjects` 129 ms, `LoadTerrainTexture` 59 ms,
+    `PrepareRegionObjects` 19 ms, `BuildAlphaTexture` 13 ms.
+  - Field entry: `ApplySpawnPosition` 296 ms (`PrepareRegionArea` 282 ms;
+    `BuildTerrainLayer` 208 ms, near objects 35 ms, acquire 15 ms).
+  - `PrepareRegionArea` also runs during login/title/char-select (8 calls of
+    0.2-1.14 s plus a 5.68 s first-world call: terrain textures 3.52 s,
+    objects 0.85 s, layers 0.36 s).
+  - Steady world (~50-60 ms/frame) is render-bound: `RenderProcess` 60 ms =
+    3D 44-50 ms + 2D 12-18 ms, `Present` <1 ms; `Update` 3-28 ms.
+  - On the first post-teleport world frame `PrepareVisibleBlocks` was
+    ~34 ms, almost all `BuildTerrainLayer` (92 layers; one block 8.3 ms);
+    `CollectVisibleWorldBlocks` cells ~10-15 ms, blocks ~3 ms.
+- **Optimization `11dc5309` (dx11 only):** `PrepareVisibleBlocks` builds
+  terrain layers under a 4 ms per-frame budget (nearest blocks first). Stale
+  finer layers are released under the same budget once the target layer
+  exists, and the terrain lighting/modulation passes draw the block with any
+  existing layer until then (`ResolveTerrainDrawLayer`). The dx9 path is
+  unchanged (`#ifdef OPENVSRO_CLIENT_RENDERER_DX11`).
+- **Paired A/B (same route, no screenshots during capture):** machine noise
+  is large between runs (base run 1 was ~20-25% slower in every phase,
+  including steady-world runs), so steady p95/avg are not separable from
+  variance in two pairs. The largest entry-frame hitches fell in both pairs:
+
+| Run | Town entry max / p95 / >50 | Field entry max / p95 / >50 | Town run avg / p95 / >50 | Field run avg / p95 / >50 |
+|---|---|---|---|---|
+| base 1 | 223.2 / 78.25 / 154 | 204.2 / 73.01 / 173 | 63.91 / 81.13 / 63 | 62.08 / 77.10 / 64 |
+| opt 1 | 178.7 / 62.10 / 106 | 172.6 / 65.14 / 154 | 52.30 / 57.30 / 55 | 47.39 / 52.20 / 18 |
+| base 2 | 185.1 / 64.02 / 100 | 174.4 / 57.87 / 62 | 48.06 / 53.93 / 17 | 53.11 / 66.60 / 40 |
+| opt 2 | 164.5 / 62.69 / 88 | 164.9 / 60.42 / 83 | 53.27 / 61.38 / 59 | 48.98 / 56.31 / 25 |
+
+  Town entry max fell 223 -> 179 ms and 185 -> 164 ms; field entry max fell
+  204 -> 173 ms and 174 -> 165 ms. This matches removing ~30 ms of layer
+  builds from the first post-load frame (the post-load frame in the profiling
+  run was 229 ms with `PrepareVisibleBlocks` 34 ms), though the A/B runs
+  carried no per-frame hooks.
+- **In-world check:** dx11 route screenshots show intact terrain in Jangan
+  (X:6434 Y:1098 -> X:6397 Y:1128) and Lake Forest (X:6672 Y:479 ->
+  X:6715 Y:458); dx9 sanity route completed, gold 707, Jangan X:6433 Y:1146,
+  Lake Forest X:6626 Y:484; client restored to backup hash `DF286212...`.
+- **Next Phase 2 targets (measured, not yet done):** `PrepareObjects`
+  loading cost (1.1 s town entry), `PrepareRegionArea` total, cell
+  rasterize/acquire (~15 ms), steady render 3D ~46 ms and 2D ~13 ms per
+  frame.
+
 ## 8. Explicitly untouched
 
 Phase 1 BSLib MemPool (`JMX_Library/EngineCommon/MemPool.h`, `CMemPool`/`CAllocPool`/
