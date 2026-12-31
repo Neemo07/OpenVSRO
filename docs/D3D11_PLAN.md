@@ -987,11 +987,51 @@ throughout.
   installed client restored to `DF286212...`. Clean dx9 build hash
   `40D3FA65...` completed all route markers at 20:10-20:12 (dx9 does not
   write the dx11 frame CSV) and restored the same backup hash.
-- **Next Phase 2 targets (measured, not yet done):** `PrepareObjects`
-  texture loading now split as archive record read 676.47 ms vs dx11
-  `CreateFromDDS` 651.62 ms (decode 196.35 incl. DXT 139.61, create 232.01,
-  remaining GPU-mip top-level uploads 177.13 / 254.80 MB, `GenerateMips`
-  14.35); mesh payload reads (`pm data` 163.60 ms) and `pm hdr` 67.96 ms;
+- **Profiling round 19 (`CreateFromDDS` DXT decode target; temporary
+  dx11-only `Dx11DdsProf.h`, timers in `CD3D11Texture.cpp` and an
+  `SWorld.cpp` area scope, removed before the code commit):** same route,
+  14 AREA calls. Before (`ddsprof19b`, profile build `170A44A4...`):
+  `CreateFromDDS` 692.75 ms / 2,449 calls, split into create 282.65,
+  `UpdateSubresource` 161.94 ms / 875 top-level uploads / 250,937,344 bytes,
+  DXT decode 133.74 ms / 863 decodes / 62,009,344 px (DXT1 and DXT3 only in
+  these regions), `GenerateMips` 7.98, SRV 14.20, and the full-chain decode
+  target `decoded.resize` (vector zero-fill) 54.37 ms / 863 calls; the
+  remaining alloc/free/parse gap was 37.87 ms. CPU mip generation (`HalfSize`)
+  never ran inside these scopes (`half` 0), so all 863 decoded DXT chains
+  were on the GPU-mip upload path.
+- **Optimization `dea5b02c` (dx11 only):** the full-chain DXT path now
+  decodes into `DecodeBuffer`, a per-thread `malloc` scratch that only grows
+  and is freed at thread exit, instead of resizing a fresh zero-initialised
+  `std::vector<DWORD>` per texture. `DecodeBlocks` writes every texel, and
+  the scratch is not used after the upload loop in the same call.
+- **Texture timing after (instrumented `ddsprof19c`, profile build
+  `B6ED6F72...`):** identical DXT work (863 decodes / 62,009,344 px;
+  updates 875 / 250,937,344 bytes): `CreateFromDDS` 692.75 -> 639.64 ms
+  (-53.11). `resize` 54.37 -> 0 ms (-54.37) and the remaining alloc/free gap
+  37.87 -> 7.42 ms; DXT decode measured 133.74 -> 141.31 ms and
+  create/update 282.65 -> 297.07 / 161.94 -> 169.78 ms (machine variance,
+  the work counts were identical). `545A` with identical counts (236 calls,
+  162 decodes / 24,944,640 px, 163 GPU-mip uploads): `CreateFromDDS`
+  179.16 -> 155.93 ms, `resize` 19.85 -> 0 and residual gap 16.09 -> 0.82
+  while DXT decode 49.99 -> 55.65 and create/update 26.33 -> 29.84 /
+  64.02 -> 66.55 ms.
+- **Unit tests:** `D3D11StateTest` gained a 16x16 DXT1 full-chain case that
+  grows the shared decode buffer and checks locked corner texels. Clean dx11
+  build after removing the temporary timers: `D3D11RendererTest`,
+  `D3D11StateTest` and `D3D11EffectsTest` all exited 0 (EffectsTest 26
+  cases, 0 failures).
+- **In-world check (final build, clean dx11 hash `B1F9BCA7...`):** dx11
+  visual route `round19vis` at 20:41-20:43 (spawn, Jangan with move, Lake
+  Forest with move; 10 shots) all gold 707, no `dx11_shader_errors.log`;
+  installed client restored to `DF286212...`. Clean dx9 build hash
+  `8DDD5750...` completed all route markers at 20:44-20:45 (dx9 does not
+  write the dx11 frame CSV) and restored the same backup hash.
+- **Next Phase 2 targets (measured, not yet done):** route DDS path is now
+  `CreateFromDDS` 639.64 ms / 2,447 calls (create 297.07 incl. 1,572 direct
+  uploads, 875 GPU-mip top-level uploads 169.78 ms / 250,937,344 bytes, DXT
+  decode 141.31 ms / 863 decodes / 62.0M px, SRV 15.92, `GenerateMips` 8.14,
+  scratch/parse gap 7.42) and archive record reads 676.47 ms in the earlier
+  split; mesh payload reads (`pm data` 163.60 ms) and `pm hdr` 67.96 ms;
   `LoadCompoundArchive` `.d` loads (`545A` 162.83 ms / 16); object
   `BuildRenderBuffers` remaining: `mesh` conversion 23.10 ms / 1.1M verts,
   `fill` 19.48 ms, `idx` 7.10 ms, skinned loop 1.53 ms / 22,795 verts and
