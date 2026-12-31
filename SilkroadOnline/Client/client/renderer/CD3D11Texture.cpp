@@ -99,59 +99,124 @@ namespace
     {
         const bool alphaBlock = format != D3DFMT_DXT1;
         const bool ramp = format == D3DFMT_DXT4 || format == D3DFMT_DXT5;
+        const UINT blockBytes = alphaBlock ? 16 : 8;
         for (UINT by = 0; by < height; by += 4)
+        {
+            const bool fullHeight = by + 4 <= height;
             for (UINT bx = 0; bx < width; bx += 4)
             {
-                BYTE alpha[16];
-                memset(alpha, 255, sizeof(alpha));
+                const BYTE* block = from;
+                from += blockBytes;
+                unsigned __int64 alphaBits = 0;
+                DWORD alpha8[8];            // DXT4/5 ramp entries, shifted into place
                 if (alphaBlock)
                 {
-                    unsigned __int64 bits;
-                    memcpy(&bits, from, 8);
+                    memcpy(&alphaBits, block, 8);
                     if (ramp)
                     {
-                        BYTE a[8] = { from[0], from[1] };
+                        BYTE a[8] = { block[0], block[1] };
                         for (int i = 2; i < 8; ++i)
                             a[i] = a[0] > a[1] ? static_cast<BYTE>(((8 - i) * a[0] + (i - 1) * a[1]) / 7)
                                  : i < 6 ? static_cast<BYTE>(((6 - i) * a[0] + (i - 1) * a[1]) / 5)
                                  : i == 6 ? 0 : 255;
-                        for (int i = 0; i < 16; ++i)
-                            alpha[i] = a[(bits >> (16 + 3 * i)) & 7];
+                        for (int i = 0; i < 8; ++i)
+                            alpha8[i] = static_cast<DWORD>(a[i]) << 24;
                     }
-                    else
-                        for (int i = 0; i < 16; ++i)
-                            alpha[i] = static_cast<BYTE>(((bits >> (4 * i)) & 15) * 17);
-                    from += 8;
+                    block += 8;
                 }
                 WORD c[2];
                 DWORD indices;
-                memcpy(c, from, 4);
-                memcpy(&indices, from + 4, 4);
-                from += 8;
-                int rgb[4][3];
-                for (int i = 0; i < 2; ++i)
-                {
-                    const int r = c[i] >> 11, g = (c[i] >> 5) & 63, b = c[i] & 31;
-                    rgb[i][0] = (r << 3) | (r >> 2);
-                    rgb[i][1] = (g << 2) | (g >> 4);
-                    rgb[i][2] = (b << 3) | (b >> 2);
-                }
+                memcpy(c, block, 4);
+                memcpy(&indices, block + 4, 4);
+                const int r0 = c[0] >> 11, g0 = (c[0] >> 5) & 63, b0 = c[0] & 31;
+                const int r1 = c[1] >> 11, g1 = (c[1] >> 5) & 63, b1 = c[1] & 31;
+                const int cr0 = (r0 << 3) | (r0 >> 2), cg0 = (g0 << 2) | (g0 >> 4), cb0 = (b0 << 3) | (b0 >> 2);
+                const int cr1 = (r1 << 3) | (r1 >> 2), cg1 = (g1 << 2) | (g1 >> 4), cb1 = (b1 << 3) | (b1 >> 2);
                 const bool three = !alphaBlock && c[0] <= c[1];
-                for (int k = 0; k < 3; ++k)
+                DWORD color[4];
+                color[0] = (static_cast<DWORD>(cr0) << 16) | (static_cast<DWORD>(cg0) << 8) | cb0;
+                color[1] = (static_cast<DWORD>(cr1) << 16) | (static_cast<DWORD>(cg1) << 8) | cb1;
+                if (three)
                 {
-                    rgb[2][k] = three ? (rgb[0][k] + rgb[1][k]) / 2 : (2 * rgb[0][k] + rgb[1][k]) / 3;
-                    rgb[3][k] = three ? 0 : (rgb[0][k] + 2 * rgb[1][k]) / 3;
+                    color[2] = (static_cast<DWORD>((cr0 + cr1) / 2) << 16) |
+                               (static_cast<DWORD>((cg0 + cg1) / 2) << 8) | ((cb0 + cb1) / 2);
+                    color[3] = 0;
                 }
-                for (UINT i = 0; i < 16; ++i)
+                else
                 {
-                    const UINT x = bx + i % 4, y = by + i / 4;
-                    if (x >= width || y >= height)
-                        continue;
-                    const int index = (indices >> (2 * i)) & 3;
-                    const DWORD a = three && index == 3 ? 0 : alpha[i];
-                    to[y * width + x] = (a << 24) | (rgb[index][0] << 16) | (rgb[index][1] << 8) | rgb[index][2];
+                    color[2] = (static_cast<DWORD>((2 * cr0 + cr1) / 3) << 16) |
+                               (static_cast<DWORD>((2 * cg0 + cg1) / 3) << 8) | ((2 * cb0 + cb1) / 3);
+                    color[3] = (static_cast<DWORD>((cr0 + 2 * cr1) / 3) << 16) |
+                               (static_cast<DWORD>((cg0 + 2 * cg1) / 3) << 8) | ((cb0 + 2 * cb1) / 3);
+                }
+                if (!alphaBlock)
+                {
+                    color[0] |= 0xFF000000;
+                    color[1] |= 0xFF000000;
+                    color[2] |= 0xFF000000;
+                    if (!three)
+                        color[3] |= 0xFF000000;
+                }
+                if (fullHeight && bx + 4 <= width)
+                {
+                    DWORD* dst = to + by * width + bx;
+                    if (!alphaBlock)
+                    {
+                        for (int row = 0; row < 4; ++row, dst += width)
+                        {
+                            const DWORD bits = indices >> (8 * row);
+                            dst[0] = color[bits & 3];
+                            dst[1] = color[(bits >> 2) & 3];
+                            dst[2] = color[(bits >> 4) & 3];
+                            dst[3] = color[(bits >> 6) & 3];
+                        }
+                    }
+                    else if (!ramp)
+                    {
+                        for (int row = 0; row < 4; ++row, dst += width)
+                        {
+                            const unsigned rowBits = static_cast<unsigned>(alphaBits >> (16 * row)) & 0xffff;
+                            const DWORD bits = indices >> (8 * row);
+                            dst[0] = color[bits & 3] | ((rowBits & 0xf) * 17u << 24);
+                            dst[1] = color[(bits >> 2) & 3] | (((rowBits >> 4) & 0xf) * 17u << 24);
+                            dst[2] = color[(bits >> 4) & 3] | (((rowBits >> 8) & 0xf) * 17u << 24);
+                            dst[3] = color[(bits >> 6) & 3] | (((rowBits >> 12) & 0xf) * 17u << 24);
+                        }
+                    }
+                    else
+                    {
+                        for (int row = 0; row < 4; ++row, dst += width)
+                        {
+                            const unsigned __int64 rb = alphaBits >> (16 + 12 * row);
+                            const DWORD bits = indices >> (8 * row);
+                            dst[0] = color[bits & 3] | alpha8[rb & 7];
+                            dst[1] = color[(bits >> 2) & 3] | alpha8[(rb >> 3) & 7];
+                            dst[2] = color[(bits >> 4) & 3] | alpha8[(rb >> 6) & 7];
+                            dst[3] = color[(bits >> 6) & 3] | alpha8[(rb >> 9) & 7];
+                        }
+                    }
+                }
+                else
+                {
+                    for (UINT i = 0; i < 16; ++i)
+                    {
+                        const UINT x = bx + i % 4, y = by + i / 4;
+                        if (x >= width || y >= height)
+                            continue;
+                        const DWORD bits = indices >> (2 * i);
+                        DWORD value = color[bits & 3];
+                        if (alphaBlock)
+                        {
+                            if (ramp)
+                                value |= alpha8[(alphaBits >> (16 + 3 * i)) & 7];
+                            else
+                                value |= (static_cast<DWORD>((alphaBits >> (4 * i)) & 15) * 17) << 24;
+                        }
+                        to[y * width + x] = value;
+                    }
                 }
             }
+        }
     }
 
     // The next mip level of a 32-bit image: each texel the average of the four above (an odd side

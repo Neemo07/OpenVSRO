@@ -269,6 +269,98 @@ static void CheckTextures(CD3D11StateMgr& states)
     if (premultiplied)
         premultiplied->Release();
 
+    // DXT1 three-colour mode: index 3 is transparent black, the others opaque.
+    DWORD dxt1Three[32 + 8] = { 0x20534444, 124, 0, 8, 8 };
+    dxt1Three[1 + 19] = 4;
+    dxt1Three[1 + 20] = D3DFMT_DXT1;
+    for (int block = 0; block < 4; ++block)
+    {
+        dxt1Three[32 + 2 * block] = 0xf8000000;         // c0 black, c1 red
+        dxt1Three[32 + 2 * block + 1] = 0xe4e4e4e4;     // indices 0, 1, 2, 3 per row
+    }
+    CD3D11Texture* three = CD3D11Texture::CreateFromDDS(g_device, dxt1Three, sizeof(dxt1Three), true);
+    CHECK(three != NULL && three->Format() == D3DFMT_A8R8G8B8);
+    if (three)
+    {
+        D3DLOCKED_RECT locked;
+        CHECK(SUCCEEDED(three->Lock(&locked, NULL)));
+        const DWORD* row = reinterpret_cast<const DWORD*>(locked.pBits);
+        CHECK(row[0] == 0xff000000);
+        CHECK(row[1] == 0xffff0000);
+        CHECK(row[2] == 0xff7f0000);
+        CHECK(row[3] == 0x00000000);
+        CHECK(row[4] == 0xff000000);
+        three->Unlock();
+        three->Release();
+    }
+
+    // DXT3: alpha nibbles scale by 17; the four colour indices cycle the 2/3 palette.
+    DWORD dxt3[32 + 16] = { 0x20534444, 124, 0, 8, 8 };
+    dxt3[1 + 19] = 4;
+    dxt3[1 + 20] = D3DFMT_DXT3;
+    for (int block = 0; block < 4; ++block)
+    {
+        BYTE* b = reinterpret_cast<BYTE*>(&dxt3[32]) + block * 16;
+        for (int i = 0; i < 8; ++i)
+            b[i] = static_cast<BYTE>((2 * i) | ((2 * i + 1) << 4));
+        b[8] = 0x00; b[9] = 0xf8;                       // c0 red
+        b[10] = 0x1f; b[11] = 0x00;                     // c1 blue
+        b[12] = b[13] = b[14] = b[15] = 0xe4;
+    }
+    CD3D11Texture* dxt3Tex = CD3D11Texture::CreateFromDDS(g_device, dxt3, sizeof(dxt3), true);
+    CHECK(dxt3Tex != NULL && dxt3Tex->Format() == D3DFMT_A8R8G8B8);
+    if (dxt3Tex)
+    {
+        D3DLOCKED_RECT locked;
+        CHECK(SUCCEEDED(dxt3Tex->Lock(&locked, NULL)));
+        const DWORD* row = reinterpret_cast<const DWORD*>(locked.pBits);
+        CHECK(row[0] == 0x00ff0000);
+        CHECK(row[1] == 0x110000ff);
+        CHECK(row[2] == 0x22aa0055);
+        CHECK(row[3] == 0x335500aa);
+        row += locked.Pitch / sizeof(DWORD);
+        CHECK(row[0] == 0x44ff0000);
+        CHECK(row[3] == 0x775500aa);
+        dxt3Tex->Unlock();
+        dxt3Tex->Release();
+    }
+
+    // DXT5: the 3-bit alpha indices select the 8-entry ramp (255 -> 0 here).
+    DWORD dxt5[32 + 16] = { 0x20534444, 124, 0, 8, 8 };
+    dxt5[1 + 19] = 4;
+    dxt5[1 + 20] = D3DFMT_DXT5;
+    for (int block = 0; block < 4; ++block)
+    {
+        BYTE* b = reinterpret_cast<BYTE*>(&dxt5[32]) + block * 16;
+        b[0] = 255; b[1] = 0;
+        unsigned __int64 indices = 0;
+        for (int i = 0; i < 16; ++i)
+            indices |= static_cast<unsigned __int64>(i % 8) << (3 * i);
+        memcpy(b + 2, &indices, 6);
+        b[8] = 0xe0; b[9] = 0x07;                       // c0 green
+        b[10] = 0x00; b[11] = 0x00;                     // c1 black
+        b[12] = b[13] = b[14] = b[15] = 0xe4;
+    }
+    CD3D11Texture* dxt5Tex = CD3D11Texture::CreateFromDDS(g_device, dxt5, sizeof(dxt5), true);
+    CHECK(dxt5Tex != NULL && dxt5Tex->Format() == D3DFMT_A8R8G8B8);
+    if (dxt5Tex)
+    {
+        D3DLOCKED_RECT locked;
+        CHECK(SUCCEEDED(dxt5Tex->Lock(&locked, NULL)));
+        const DWORD* row = reinterpret_cast<const DWORD*>(locked.pBits);
+        CHECK(row[0] == 0xff00ff00);
+        CHECK(row[1] == 0x00000000);
+        CHECK(row[2] == 0xda00aa00);
+        CHECK(row[3] == 0xb6005500);
+        row += locked.Pitch / sizeof(DWORD);
+        CHECK(row[0] == 0x9100ff00);
+        CHECK(row[1] == 0x6d000000);
+        CHECK(row[2] == 0x4800aa00);
+        CHECK(row[3] == 0x24005500);
+        dxt5Tex->Unlock();
+        dxt5Tex->Release();
+    }
+
     // A 2 x 2 R5G6B5 image expands to X8R8G8B8 with Channel()'s rounding (5-bit 3 = 25, 6-bit 15 =
     // 61, not bit replication's 24 and 60).
     DWORD rgb16[32 + 2] = { 0x20534444, 124, 0, 2, 2 };
