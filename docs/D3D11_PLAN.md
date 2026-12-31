@@ -567,13 +567,41 @@ throughout.
   Lake Forest move (X:6640 Y:443), gold 707, no `dx11_shader_errors.log`.
   dx9 route at 12:42 completed all markers; restored hash
   `DF2862122551F79556A6F0404EABFEFF9A8FD27ABCA34EE93ED80B008B735C3F`.
-- **Next Phase 2 targets (measured, not yet done):** shared
-  `GFXFileManager.dll` read path (loading screens are ~31-38 ms of read each;
-  needs approval to touch shared DLL); `SDDJRecord::nSize` correctness;
-  `CreateFromDDS` remaining `UpdateSubresource` uploads and `m_bits` copy;
-  `PrepareObjects` loading cost (~1.1 s town entry), `PrepareRegionArea`
-  total, cell rasterize/acquire (~15 ms), steady render 3D ~46 ms and 2D
-  ~13 ms per frame.
+- **Optimization `49fb8a38` (dx11 only):** `CD3D11Texture::CreateFromDDS`
+  no longer allocates (`calloc`) or copies the top level into `m_bits` for
+  plain 2D textures. `m_lockOnDemand` marks the texture; the first `Lock`
+  copies the top level into a staging texture and reads it back into
+  `m_bits` (`EnsureBits`). Empty textures (`Create`) keep their zeroed
+  buffer, and cube maps, volumes and render targets still cannot be locked.
+- **Texture timing after (round-3 profiler re-used, removed before commit):**
+  same route with lazy readback: logged DDS calls 517 / 824.6 ms -> 407 /
+  655.9 ms. Directly timed eager phases `alloc` (calloc) 48.3 ms and `bits`
+  (memcpy) 69.8 ms were eliminated; first-Lock readbacks logged two 512x512
+  calls at 2.11 and 3.09 ms (5.20 ms total). Net phase saving across the
+  route is at least ~113 ms; remaining logged phases: `upd` 390.3, `decode`
+  167.6, `create2d` 54.7, `conv` 35.5, `srv` 4.4, `gen` 3.2 ms. The 110
+  fewer logged calls are calls now under the 0.5 ms threshold. `upd` still
+  includes noisy outliers; no steady-frame claim.
+- **Unit tests:** `D3D11StateTest` now locks a raw DXT1 texture, checks the
+  read-back blocks match the file, edits every block to green, unlocks and
+  checks the rendered pixel; the 16-bit RGB case also verifies that Unlock
+  uploads an edit. Cube map and volume `Lock` calls return `E_UNEXPECTED`.
+  `D3D11StateTest`, `D3D11RendererTest` and `D3D11EffectsTest` 26/26 passed.
+- **In-world check (final build, hash `E360D71A...`):** dx11 visual route at
+  13:20 shows intact water/terrain/textures and fonts in Lake Forest spawn
+  (X:6630 Y:502, gold 707), Jangan (X:6433 Y:1096; after move X:6387
+  Y:1083) and Lake Forest (X:6672 Y:479; after move X:6642 Y:517), no
+  `dx11_shader_errors.log`. The `town_move` capture frame was a partial
+  sky/terrain GDI capture artifact; `town_move_pos` and `field_*` frames
+  are intact. dx9 route at 13:23 completed all markers; restored hash
+  `DF2862122551F79556A6F0404EABFEFF9A8FD27ABCA34EE93ED80B008B735C3F`.
+- **Next Phase 2 targets (measured, not yet done):** profile non-texture
+  `PrepareObjects` loading cost (~1.1 s town entry) and `PrepareRegionArea`;
+  `CreateFromDDS` remaining `UpdateSubresource` uploads (`upd` 390 ms logged)
+  and `decode` / `conv`; shared `GFXFileManager.dll` read path (loading
+  screens ~31-38 ms read each; needs approval); `SDDJRecord::nSize`
+  correctness; cell rasterize/acquire (~15 ms), steady render 3D ~46 ms and
+  2D ~13 ms per frame.
 
 ## 8. Explicitly untouched
 
