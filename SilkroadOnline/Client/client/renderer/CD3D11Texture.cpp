@@ -294,7 +294,7 @@ CD3D11Texture* CD3D11Texture::CreateRenderTarget(ID3D11Device* device, UINT widt
 }
 
 CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* data, size_t size,
-                                            bool fullMipChain)
+                                            bool fullMipChain, bool allowGpuMips)
 {
     const size_t headerBytes = 4 + DDS_HEADER_DWORDS * 4;
     if (!device || !data || size < headerBytes)
@@ -413,6 +413,10 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
                           (format == D3DFMT_A8R8G8B8 || format == D3DFMT_X8R8G8B8);
     const UINT levels = generate ? fullChain : fileLevels;
     const UINT faces = cube ? 6 : 1;
+    // GenerateMips covers every format this function expands a chain for, so the hardware builds
+    // the levels after a single top-level upload instead of the CPU halving and uploading them all.
+    // The loader thread leaves it off: it shares the immediate context with the render thread.
+    const bool gpuMips = allowGpuMips && generate && levels > 1;
 
     CD3D11Texture* result = new CD3D11Texture;
     result->m_width = width;
@@ -446,6 +450,11 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
         desc.SampleDesc.Count = 1;
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         desc.MiscFlags = cube ? D3D11_RESOURCE_MISC_TEXTURECUBE : 0;
+        if (gpuMips)
+        {
+            desc.BindFlags |= D3D11_BIND_RENDER_TARGET;
+            desc.MiscFlags |= D3D11_RESOURCE_MISC_GENERATE_MIPS;
+        }
         hr = device->CreateTexture2D(&desc, NULL, &result->m_texture);
     }
     ID3D11Resource* resource = volume ? static_cast<ID3D11Resource*>(result->m_volume)
@@ -468,9 +477,10 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
 
     DWORD* previous = NULL;         // the level above, while generating
     bool good = true;
+    const UINT uploadLevels = gpuMips ? 1 : levels;
     for (UINT face = 0; good && face < faces; ++face)
     {
-        for (UINT level = 0; good && level < levels; ++level)
+        for (UINT level = 0; good && level < uploadLevels; ++level)
         {
             const UINT levelWidth = width >> level ? width >> level : 1;
             const UINT levelHeight = height >> level ? height >> level : 1;
@@ -528,7 +538,7 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
             result->m_context->UpdateSubresource(resource, level + face * levels, NULL, upload, pitch, slice);
             if (level == 0 && result->m_bits)
                 memcpy(result->m_bits, upload, slice);
-            if (generate && level + 1 < levels)
+            if (!gpuMips && generate && level + 1 < levels)
             {
                 DWORD* keep = static_cast<DWORD*>(malloc(slice));
                 if (keep)
@@ -547,6 +557,8 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
         result->Release();
         return NULL;
     }
+    if (gpuMips)
+        result->m_context->GenerateMips(result->m_view);
     return result;
 }
 

@@ -371,7 +371,7 @@ GfxTexture* CTextureLoadingManager::CreateTextureFromDDJStream(GfxDevice* pDev, 
     GfxTexture* pTex = NULL;
     HRESULT hr = E_FAIL;
 #ifdef OPENVSRO_CLIENT_RENDERER_DX11
-    pTex = CD3D11Texture::CreateFromDDS(pDev, pData, nLen, bFlag != FALSE);
+    pTex = CD3D11Texture::CreateFromDDS(pDev, pData, nLen, bFlag != FALSE, false);
     hr = pTex ? S_OK : E_FAIL;
 #else
     switch (dwType)

@@ -23,7 +23,7 @@ public:
     // the missing levels of a 32-bit or DXT 2D texture with a box filter, as D3DX does by default (a
     // DXT texture becomes A8R8G8B8 then; not for 16-bit formats). NULL for unknown formats and truncated data.
     static CD3D11Texture* CreateFromDDS(ID3D11Device* device, const void* data, size_t size,
-                                        bool fullMipChain = false);
+                                        bool fullMipChain = false, bool allowGpuMips = true);
     ULONG AddRef() { return InterlockedIncrement(&m_references); }
     void Release();
 
