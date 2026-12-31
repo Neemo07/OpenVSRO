@@ -6,10 +6,11 @@
 
 // The D3D11 counterpart of the texture operations in GfxTexture.h: a managed-pool style 2D texture.
 // The client locks a texture at any time and expects the old texels to still be there; Unlock uploads
-// them back. Empty textures keep a system-memory copy from creation, while DDS textures copy their
-// top level from the GPU on the first Lock. Only the top level can be locked, which is all the client
-// ever does. Render targets, cube maps and volumes cannot be locked. Not used by the game yet (see
-// GfxTexture.h).
+// them back. Empty textures keep a system-memory copy from creation and only create the D3D11
+// texture on first use (Resource/View) with that copy, so a texture filled and never drawn costs no
+// GPU resource; DDS textures copy their top level from the GPU on the first Lock. Only the top level
+// can be locked, which is all the client ever does. Render targets, cube maps and volumes cannot be
+// locked. Not used by the game yet (see GfxTexture.h).
 class CD3D11Texture
 {
 public:
@@ -55,18 +56,19 @@ private:
     CD3D11Texture(const CD3D11Texture&);                // not defined
     CD3D11Texture& operator=(const CD3D11Texture&);     // not defined
     bool EnsureBits();                                  // top-level readback for a DDS texture
-    void FlushPendingZero() const;                      // upload the zero copy before first GPU use
+    bool Realize() const;                               // create a deferred Create texture on first use
 
     LONG m_references;
     DWORD m_lod;
     ID3D11DeviceContext* m_context;
-    ID3D11Texture2D* m_texture;
-    ID3D11ShaderResourceView* m_view;
+    mutable ID3D11Texture2D* m_texture;
+    mutable ID3D11ShaderResourceView* m_view;
     ID3D11RenderTargetView* m_target;
     ID3D11Texture3D* m_volume;
     bool m_is2D;
     bool m_lockOnDemand;        // DDS texture whose top level is copied from the GPU on first Lock
-    mutable bool m_pendingZero; // Create texture whose zeroed top level is not uploaded yet
+    bool m_deferred;            // Create texture whose D3D11 object is made on first use
+    UINT m_levels;              // mip levels passed to Create (0 = full chain)
     BYTE* m_bits;               // top level, m_pitch bytes per row of texels (DXT: of blocks)
     UINT m_width;
     UINT m_height;
@@ -74,5 +76,6 @@ private:
     UINT m_blockSide;           // 1, or 4 for DXT
     UINT m_blockBytes;          // bytes per texel, or per DXT block
     D3DFORMAT m_format;
+    DXGI_FORMAT m_dxgi;         // m_format's D3D11 format (deferred Create textures)
     bool m_locked;
 };

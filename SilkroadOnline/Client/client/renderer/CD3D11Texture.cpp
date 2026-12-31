@@ -309,8 +309,8 @@ namespace
 
 CD3D11Texture::CD3D11Texture()
     : m_references(1), m_lod(0), m_context(NULL), m_texture(NULL), m_view(NULL), m_target(NULL), m_volume(NULL), m_is2D(true),
-      m_lockOnDemand(false), m_pendingZero(false), m_bits(NULL), m_width(0), m_height(0),
-      m_pitch(0), m_blockSide(1), m_blockBytes(0), m_format(D3DFMT_UNKNOWN), m_locked(false)
+      m_lockOnDemand(false), m_deferred(false), m_levels(0), m_bits(NULL), m_width(0), m_height(0),
+      m_pitch(0), m_blockSide(1), m_blockBytes(0), m_format(D3DFMT_UNKNOWN), m_dxgi(DXGI_FORMAT_UNKNOWN), m_locked(false)
 {
 }
 
@@ -336,31 +336,20 @@ CD3D11Texture* CD3D11Texture::Create(ID3D11Device* device, UINT width, UINT heig
     result->m_width = width;
     result->m_height = height;
     result->m_format = format;
+    result->m_dxgi = dxgi;
     result->m_blockSide = blockSide;
     result->m_blockBytes = blockBytes;
     result->m_pitch = (width + blockSide - 1) / blockSide * blockBytes;
+    result->m_levels = levels;
     result->m_bits = static_cast<BYTE*>(
         calloc((height + blockSide - 1) / blockSide, result->m_pitch));
-
-    D3D11_TEXTURE2D_DESC desc = {};
-    desc.Width = width;
-    desc.Height = height;
-    desc.MipLevels = levels;
-    desc.ArraySize = 1;
-    desc.Format = dxgi;
-    desc.SampleDesc.Count = 1;
-    desc.Usage = D3D11_USAGE_DEFAULT;
-    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    if (!result->m_bits || FAILED(device->CreateTexture2D(&desc, NULL, &result->m_texture)) ||
-        FAILED(device->CreateShaderResourceView(result->m_texture, NULL, &result->m_view)))
+    if (!result->m_bits)
     {
         delete result;
         return NULL;
     }
     device->GetImmediateContext(&result->m_context);
-    // A new texture reads as zero, like the copy; upload it only if the texture is used before
-    // its first Unlock writes the real texels (the common Lock/fill/Unlock path uploads once).
-    result->m_pendingZero = true;
+    result->m_deferred = true;
     return result;
 }
 
@@ -677,6 +666,15 @@ void CD3D11Texture::Release()
 
 DWORD CD3D11Texture::GetLevelCount() const
 {
+    if (m_deferred && !m_texture)
+    {
+        if (m_levels)
+            return m_levels;
+        DWORD levels = 1;
+        for (UINT size = m_width > m_height ? m_width : m_height; size > 1; size >>= 1)
+            ++levels;
+        return levels;
+    }
     if (!m_texture)
         return 1;
     D3D11_TEXTURE2D_DESC desc;
@@ -687,6 +685,8 @@ DWORD CD3D11Texture::GetLevelCount() const
 DWORD CD3D11Texture::SetLOD(DWORD lod)
 {
     const DWORD old = m_lod;
+    if (!Realize())
+        return old;
     const DWORD levels = GetLevelCount();
     if (lod >= levels)
         lod = levels - 1;
@@ -804,23 +804,55 @@ HRESULT CD3D11Texture::Lock(D3DLOCKED_RECT* locked, const RECT* rect)
     return S_OK;
 }
 
-void CD3D11Texture::FlushPendingZero() const
+// An empty texture is created on the GPU on its first use, with everything written to the
+// system-memory copy so far as its contents. Until then nothing can observe it: the resource handle
+// never left this class.
+bool CD3D11Texture::Realize() const
 {
-    if (!m_pendingZero)
-        return;
+    if (!m_deferred || m_texture)
+        return m_texture != NULL;
+    if (!m_bits || !m_context)
+        return false;
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = m_width;
+    desc.Height = m_height;
+    desc.MipLevels = m_levels;
+    desc.ArraySize = 1;
+    desc.Format = m_dxgi;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ID3D11Device* device = NULL;
+    m_context->GetDevice(&device);
+    ID3D11Texture2D* texture = NULL;
+    ID3D11ShaderResourceView* view = NULL;
+    HRESULT hr = device ? device->CreateTexture2D(&desc, NULL, &texture) : E_FAIL;
+    if (SUCCEEDED(hr) && texture)
+        hr = device->CreateShaderResourceView(texture, NULL, &view);
+    if (device)
+        device->Release();
+    if (FAILED(hr) || !texture || !view)
+    {
+        if (view) view->Release();
+        if (texture) texture->Release();
+        return false;
+    }
+    m_texture = texture;
+    m_view = view;
+    // The copy holds the current texels: the initial zeros if never locked, or the last Unlock.
     m_context->UpdateSubresource(m_texture, 0, NULL, m_bits, m_pitch, 0);
-    m_pendingZero = false;
+    return true;
 }
 
 ID3D11Texture2D* CD3D11Texture::Resource() const
 {
-    FlushPendingZero();
+    Realize();
     return m_texture;
 }
 
 ID3D11ShaderResourceView* CD3D11Texture::View() const
 {
-    FlushPendingZero();
+    Realize();
     return m_view;
 }
 
@@ -828,8 +860,9 @@ HRESULT CD3D11Texture::Unlock()
 {
     if (!m_locked)
         return E_UNEXPECTED;
-    m_context->UpdateSubresource(m_texture, 0, NULL, m_bits, m_pitch, 0);
-    m_pendingZero = false;
+    // A deferred texture uploads its copy once when first used.
+    if (m_texture)
+        m_context->UpdateSubresource(m_texture, 0, NULL, m_bits, m_pitch, 0);
     m_locked = false;
     return S_OK;
 }

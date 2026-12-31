@@ -195,8 +195,8 @@ static void Fill(CD3D11StateMgr& states, DWORD color, bool textured)
     CHECK(SUCCEEDED(states.DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, q, sizeof(Screen))));
 }
 
-// An empty texture uploads its zero copy only on first use; a Lock/fill/Unlock before that view
-// uploads the filled texels once instead, and an edit after the first view still reaches the GPU.
+// An empty texture is only created on the GPU on first use; a Lock/fill/Unlock before that
+// uploads the last copy once instead, and an edit after the first view still reaches the GPU.
 static void CheckEmptyTexture(CD3D11StateMgr& states)
 {
     CD3D11Texture* texture = CD3D11Texture::Create(g_device, 4, 4, 1, D3DFMT_A8R8G8B8);
@@ -221,13 +221,18 @@ static void CheckEmptyTexture(CD3D11StateMgr& states)
     states.SetTexture(0, NULL);
     texture->Release();
 
+    // Two edits while still only in system memory: the first use uploads the last copy.
     CD3D11Texture* filled = CD3D11Texture::Create(g_device, 4, 4, 1, D3DFMT_A8R8G8B8);
     CHECK(filled != NULL);
-    CHECK(SUCCEEDED(filled->Lock(&locked, NULL)));
-    for (int y = 0; y < 4; ++y)
-        for (int x = 0; x < 4; ++x)
-            reinterpret_cast<DWORD*>(static_cast<BYTE*>(locked.pBits) + y * locked.Pitch)[x] = 0xff0000ff;
-    CHECK(SUCCEEDED(filled->Unlock()));
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        CHECK(SUCCEEDED(filled->Lock(&locked, NULL)));
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x)
+                reinterpret_cast<DWORD*>(static_cast<BYTE*>(locked.pBits) + y * locked.Pitch)[x] =
+                    pass ? 0xff0000ff : 0xff00ff00;
+        CHECK(SUCCEEDED(filled->Unlock()));
+    }
     states.Clear(D3DCLEAR_TARGET, 0xffffffff, 1.0f, 0);
     states.SetTexture(0, filled);
     Fill(states, 0xffffffff, true);
