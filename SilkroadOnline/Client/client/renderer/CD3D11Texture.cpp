@@ -517,6 +517,33 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
     // the levels after a single top-level upload instead of the CPU halving and uploading them all.
     // The loader thread leaves it off: it shares the immediate context with the render thread.
     const bool gpuMips = allowGpuMips && generate && levels > 1;
+    const UINT uploadLevels = gpuMips ? 1 : levels;
+    // A plain 2D upload whose subresources all come straight from the source data can be handed to
+    // CreateTexture2D at creation instead of one UpdateSubresource per level.
+    const bool direct = !volume && !cube && convertBytes == 0 && !(generate && levels > 1);
+    std::vector<D3D11_SUBRESOURCE_DATA> initData;
+    if (direct)
+    {
+        initData.resize(levels);
+        const BYTE* p = source;
+        size_t remain = left;
+        for (UINT level = 0; level < levels; ++level)
+        {
+            const UINT levelWidth = width >> level ? width >> level : 1;
+            const UINT levelHeight = height >> level ? height >> level : 1;
+            const UINT columns = (levelWidth + blockSide - 1) / blockSide;
+            const UINT rows = (levelHeight + blockSide - 1) / blockSide;
+            const UINT pitch = columns * blockBytes;
+            const size_t sourceBytes = static_cast<size_t>(pitch) * rows;
+            if (sourceBytes > remain)
+                return NULL;
+            initData[level].pSysMem = p;
+            initData[level].SysMemPitch = pitch;
+            initData[level].SysMemSlicePitch = static_cast<UINT>(sourceBytes);
+            p += sourceBytes;
+            remain -= sourceBytes;
+        }
+    }
 
     CD3D11Texture* result = new CD3D11Texture;
     result->m_width = width;
@@ -557,7 +584,7 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
             desc.BindFlags |= D3D11_BIND_RENDER_TARGET;
             desc.MiscFlags |= D3D11_RESOURCE_MISC_GENERATE_MIPS;
         }
-        hr = device->CreateTexture2D(&desc, NULL, &result->m_texture);
+        hr = device->CreateTexture2D(&desc, direct ? &initData[0] : NULL, &result->m_texture);
     }
     ID3D11Resource* resource = volume ? static_cast<ID3D11Resource*>(result->m_volume)
                                       : static_cast<ID3D11Resource*>(result->m_texture);
@@ -572,8 +599,7 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
 
     DWORD* previous = NULL;         // the level above, while generating
     bool good = true;
-    const UINT uploadLevels = gpuMips ? 1 : levels;
-    for (UINT face = 0; good && face < faces; ++face)
+    for (UINT face = 0; !direct && good && face < faces; ++face)
     {
         for (UINT level = 0; good && level < uploadLevels; ++level)
         {

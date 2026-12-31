@@ -325,6 +325,40 @@ static void CheckTextures(CD3D11StateMgr& states)
     states.SetTexture(0, NULL);
     mipped->Release();
 
+    // Two supplied mip levels without generation go through CreateTexture2D's initial data.
+    DWORD suppliedFile[32 + 20] = { 0x20534444, 124, 0, 4, 4 };
+    suppliedFile[7] = 2;
+    suppliedFile[1 + 19] = 0x41;
+    suppliedFile[1 + 21] = 32;
+    suppliedFile[1 + 22] = 0xff0000;
+    suppliedFile[1 + 23] = 0x00ff00;
+    suppliedFile[1 + 24] = 0x0000ff;
+    suppliedFile[1 + 25] = 0xff000000;
+    for (int i = 0; i < 16; ++i)
+        suppliedFile[32 + i] = 0xff202020;
+    for (int i = 0; i < 4; ++i)
+        suppliedFile[32 + 16 + i] = 0xffa0a0a0;
+    CD3D11Texture* supplied = CD3D11Texture::CreateFromDDS(g_device, suppliedFile, 128 + 80);
+    CHECK(supplied != NULL);
+    if (supplied)
+    {
+        supplied->Resource()->GetDesc(&desc);
+        CHECK(desc.MipLevels == 2);
+        states.ResetStates();
+        states.SetTexture(0, supplied);
+        states.SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
+        states.SetSamplerState(0, D3DSAMP_MIPMAPLODBIAS, *reinterpret_cast<const DWORD*>(&bias));
+        Fill(states, 0xffffffff, true);
+        CHECK_PIXEL(32, 32, 0xa0a0a0);
+        const DWORD noBias = 0;
+        states.SetSamplerState(0, D3DSAMP_MIPMAPLODBIAS, noBias);
+        Fill(states, 0xffffffff, true);
+        CHECK_PIXEL(32, 32, 0x202020);
+        states.SetTexture(0, NULL);
+        supplied->Release();
+    }
+    CHECK(CD3D11Texture::CreateFromDDS(g_device, suppliedFile, 128 + 64) == NULL);
+
     // A single-level DXT1 image with a full chain becomes A8R8G8B8: the right half black, the
     // left red, so level 1 (4 x 4) keeps the halves and level 3 is their average. DXT2 loads.
     DWORD dxt[32 + 8] = { 0x20534444, 124, 0, 8, 8 };
