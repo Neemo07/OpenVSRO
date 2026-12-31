@@ -142,6 +142,46 @@ static void CheckDynamic(CD3D11StateMgr& states)
     ring->Release();
 }
 
+// A static buffer is created on the GPU on its first bind, with all earlier writes; edits after that
+// are uploaded by Unlock even while the same buffer stays bound.
+static void CheckStaticUpdates(CD3D11StateMgr& states)
+{
+    CD3D11Buffer* buffer = CD3D11Buffer::CreateVertexBuffer(g_device, sizeof(Screen) * 4, 0);
+    void* bytes = NULL;
+    Screen q[4];
+    Quad(q, 0, 0, 64, 64, 0xffff0000);
+    CHECK(SUCCEEDED(buffer->Lock(0, 0, &bytes, 0)));
+    memcpy(bytes, q, sizeof(q));
+    CHECK(SUCCEEDED(buffer->Unlock()));
+    // A second write while still only in system memory.
+    CHECK(SUCCEEDED(buffer->Lock(0, 0, &bytes, 0)));
+    memset(bytes, 0, sizeof(Screen) * 4);
+    memcpy(bytes, q, sizeof(q));
+    CHECK(SUCCEEDED(buffer->Unlock()));
+
+    states.ResetStates();
+    const D3DVIEWPORT9 viewport = { 0, 0, kSize, kSize, 0.0f, 1.0f };
+    states.SetViewport(viewport);
+    states.SetRenderState(D3DRS_ZENABLE, FALSE);
+    states.SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+    states.SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG2);
+    states.SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+    states.SetStreamSource(0, buffer, 0, sizeof(Screen));
+    states.Clear(D3DCLEAR_TARGET, 0xff000000, 1.0f, 0);
+    CHECK(SUCCEEDED(states.DrawPrimitive(D3DPT_TRIANGLEFAN, 0, 2)));
+    CHECK_PIXEL(32, 32, 0xff0000);
+
+    Quad(q, 0, 0, 64, 64, 0xff00ff00);
+    CHECK(SUCCEEDED(buffer->Lock(0, 0, &bytes, 0)));
+    memcpy(bytes, q, sizeof(q));
+    CHECK(SUCCEEDED(buffer->Unlock()));
+    CHECK(SUCCEEDED(states.DrawPrimitive(D3DPT_TRIANGLEFAN, 0, 2)));
+    CHECK_PIXEL(32, 32, 0x00ff00);
+
+    states.SetStreamSource(0, NULL, 0, 0);
+    buffer->Release();
+}
+
 // A full-target quad of one colour, or of texture 0.
 static void Fill(CD3D11StateMgr& states, DWORD color, bool textured)
 {
@@ -665,6 +705,9 @@ int main()
 
     // A dynamic ring: append without overwriting, then start over.
     CheckDynamic(states);
+
+    // A static buffer: created on first bind, uploaded range on a later Unlock.
+    CheckStaticUpdates(states);
 
     // Render to a texture and back, surface copies, cube maps, volumes and mip generation.
     CheckTargets(states);

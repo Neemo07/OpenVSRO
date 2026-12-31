@@ -7,7 +7,8 @@
 // The D3D11 counterpart of the buffer operations in GfxBuffer.h. Not used by the game yet.
 // D3DUSAGE_DYNAMIC buffers are mapped directly (D3DLOCK_DISCARD discards, any other lock must not
 // overwrite what a queued draw reads, as the client's rings do not). The others keep a copy in system
-// memory, so a lock sees the old bytes, and upload the locked range on Unlock.
+// memory, so a lock sees the old bytes; the D3D11 buffer is created on the first bind from that copy,
+// and later locks upload their range on Unlock.
 class CD3D11Buffer
 {
 public:
@@ -19,7 +20,7 @@ public:
     HRESULT Lock(UINT offset, UINT size, void** data, DWORD flags);
     HRESULT Unlock();
 
-    ID3D11Buffer* Resource() const { return m_buffer; }
+    ID3D11Buffer* Resource() const;
     D3DFORMAT Format() const { return m_format; }       // index buffers
     UINT Length() const { return m_length; }
     HRESULT GetDesc(D3DINDEXBUFFER_DESC* desc) const;   // as IDirect3DIndexBuffer9
@@ -31,11 +32,13 @@ private:
     CD3D11Buffer& operator=(const CD3D11Buffer&);       // not defined
 
     static CD3D11Buffer* Create(ID3D11Device* device, UINT length, DWORD usage, UINT bind, D3DFORMAT format);
+    ID3D11Buffer* Realize() const;
 
     ID3D11DeviceContext* m_context;
-    ID3D11Buffer* m_buffer;
+    mutable ID3D11Buffer* m_buffer;     // NULL until a static buffer is first bound
     BYTE* m_bytes;              // NULL for dynamic buffers
     UINT m_length;
+    UINT m_bindFlags;
     UINT m_lockedOffset;
     UINT m_lockedSize;          // 0 = not locked
     D3DFORMAT m_format;

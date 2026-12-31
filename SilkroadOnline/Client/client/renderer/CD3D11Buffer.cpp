@@ -3,8 +3,8 @@
 #include <stdlib.h>
 
 CD3D11Buffer::CD3D11Buffer()
-    : m_context(NULL), m_buffer(NULL), m_bytes(NULL), m_length(0), m_lockedOffset(0), m_lockedSize(0),
-      m_format(D3DFMT_UNKNOWN), m_discarded(false)
+    : m_context(NULL), m_buffer(NULL), m_bytes(NULL), m_length(0), m_bindFlags(0), m_lockedOffset(0),
+      m_lockedSize(0), m_format(D3DFMT_UNKNOWN), m_discarded(false)
 {
 }
 
@@ -23,22 +23,52 @@ CD3D11Buffer* CD3D11Buffer::Create(ID3D11Device* device, UINT length, DWORD usag
     CD3D11Buffer* result = new CD3D11Buffer;
     result->m_length = length;
     result->m_format = format;
+    result->m_bindFlags = bind;
 
     const bool dynamic = (usage & D3DUSAGE_DYNAMIC) != 0;
-    D3D11_BUFFER_DESC desc = {};
-    desc.ByteWidth = length;
-    desc.Usage = dynamic ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT;
-    desc.BindFlags = bind;
-    desc.CPUAccessFlags = dynamic ? D3D11_CPU_ACCESS_WRITE : 0;
-    if (!dynamic)
-        result->m_bytes = static_cast<BYTE*>(calloc(length, 1));
-    if ((!dynamic && !result->m_bytes) || FAILED(device->CreateBuffer(&desc, NULL, &result->m_buffer)))
+    if (dynamic)
+    {
+        D3D11_BUFFER_DESC desc = {};
+        desc.ByteWidth = length;
+        desc.Usage = D3D11_USAGE_DYNAMIC;
+        desc.BindFlags = bind;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (FAILED(device->CreateBuffer(&desc, NULL, &result->m_buffer)))
+        {
+            delete result;
+            return NULL;
+        }
+    }
+    else if (!(result->m_bytes = static_cast<BYTE*>(calloc(length, 1))))
     {
         delete result;
         return NULL;
     }
     device->GetImmediateContext(&result->m_context);
     return result;
+}
+
+// The static buffer is created here, the first time it is bound, with the system-memory copy as its
+// initial contents. Until then nothing can observe it: the resource handle never left this class.
+ID3D11Buffer* CD3D11Buffer::Realize() const
+{
+    if (!m_buffer && m_bytes && m_context)
+    {
+        D3D11_BUFFER_DESC desc = {};
+        desc.ByteWidth = m_length;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = m_bindFlags;
+        const D3D11_SUBRESOURCE_DATA data = { m_bytes, 0, 0 };
+        ID3D11Device* device = NULL;
+        m_context->GetDevice(&device);
+        if (device)
+        {
+            if (FAILED(device->CreateBuffer(&desc, &data, &m_buffer)))
+                m_buffer = NULL;
+            device->Release();
+        }
+    }
+    return m_buffer;
 }
 
 CD3D11Buffer* CD3D11Buffer::CreateVertexBuffer(ID3D11Device* device, UINT length, DWORD usage)
@@ -57,6 +87,11 @@ CD3D11Buffer* CD3D11Buffer::CreateIndexBuffer(ID3D11Device* device, UINT length,
 void CD3D11Buffer::Release()
 {
     delete this;
+}
+
+ID3D11Buffer* CD3D11Buffer::Resource() const
+{
+    return Realize();
 }
 
 HRESULT CD3D11Buffer::Lock(UINT offset, UINT size, void** data, DWORD flags)
@@ -92,8 +127,12 @@ HRESULT CD3D11Buffer::Unlock()
         return E_UNEXPECTED;
     if (m_bytes)
     {
-        const D3D11_BOX box = { m_lockedOffset, 0, 0, m_lockedOffset + m_lockedSize, 1, 1 };
-        m_context->UpdateSubresource(m_buffer, 0, &box, m_bytes + m_lockedOffset, 0, 0);
+        // Not realized yet: the first bind creates the buffer from the current copy.
+        if (m_buffer)
+        {
+            const D3D11_BOX box = { m_lockedOffset, 0, 0, m_lockedOffset + m_lockedSize, 1, 1 };
+            m_context->UpdateSubresource(m_buffer, 0, &box, m_bytes + m_lockedOffset, 0, 0);
+        }
     }
     else
         m_context->Unmap(m_buffer, 0);
