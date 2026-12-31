@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi.h>
+#include "CD3D11FrameStats.h"
 
 // Independent renderer state. Keep this outside the layout-pinned client framework classes.
 // This first backend milestone owns device/swap-chain lifecycle only; game draw calls still use
@@ -54,4 +55,5 @@ private:
     UINT m_width;
     UINT m_height;
     bool m_in2D;
+    CD3D11FrameStats m_frameStats;
 };

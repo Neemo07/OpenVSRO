@@ -1,7 +1,133 @@
 #include "CD3D11Backend.h"
 #include "CD3D11FailureLog.h"
 #include <d3dcompiler.h>
+#include <algorithm>
 #include <string.h>
+
+CD3D11FrameStats::CD3D11FrameStats()
+    : m_log(NULL), m_hasLast(false), m_historyPos(0), m_historyCount(0), m_frameIndex(0)
+{
+    m_frequency.QuadPart = 0;
+    m_last.QuadPart = 0;
+    m_start.QuadPart = 0;
+    memset(m_history, 0, sizeof(m_history));
+}
+
+CD3D11FrameStats::~CD3D11FrameStats()
+{
+    Shutdown();
+}
+
+void CD3D11FrameStats::Initialize()
+{
+    Shutdown();
+    if (!QueryPerformanceFrequency(&m_frequency) || m_frequency.QuadPart <= 0)
+    {
+        m_frequency.QuadPart = 0;
+        return;
+    }
+
+    char value[1024];
+    const DWORD length = GetEnvironmentVariableA("OPENVSRO_DX11_FRAME_LOG", value,
+                                                 sizeof(value));
+    if (length == 0 || length >= sizeof(value))
+        return;
+    if (length == 1 && value[0] == '0')
+        return;
+
+    const char* path = (length == 1 && value[0] == '1') ? "dx11_frame_times.csv" : value;
+    if (fopen_s(&m_log, path, "w") != 0 || !m_log)
+    {
+        m_log = NULL;
+        return;
+    }
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    fprintf(m_log, "# start=%04u-%02u-%02u %02u:%02u:%02u.%03u\n",
+            static_cast<unsigned>(st.wYear), static_cast<unsigned>(st.wMonth),
+            static_cast<unsigned>(st.wDay), static_cast<unsigned>(st.wHour),
+            static_cast<unsigned>(st.wMinute), static_cast<unsigned>(st.wSecond),
+            static_cast<unsigned>(st.wMilliseconds));
+    fputs("# frame,t_ms,frame_ms\n", m_log);
+}
+
+void CD3D11FrameStats::Shutdown()
+{
+    if (m_log)
+    {
+        WriteSummary();
+        fclose(m_log);
+        m_log = NULL;
+    }
+    m_hasLast = false;
+    m_historyPos = 0;
+    m_historyCount = 0;
+    m_frameIndex = 0;
+}
+
+void CD3D11FrameStats::RecordPresent()
+{
+    if (m_frequency.QuadPart == 0)
+        return;
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (!m_hasLast)
+    {
+        m_last = now;
+        m_start = now;
+        m_hasLast = true;
+        return;
+    }
+
+    const double scale = 1000.0 / static_cast<double>(m_frequency.QuadPart);
+    const double frameMs = static_cast<double>(now.QuadPart - m_last.QuadPart) * scale;
+    const double elapsedMs = static_cast<double>(now.QuadPart - m_start.QuadPart) * scale;
+    m_last = now;
+
+    m_history[m_historyPos] = static_cast<float>(frameMs);
+    m_historyPos = (m_historyPos + 1) % kHistorySize;
+    if (m_historyCount < kHistorySize)
+        ++m_historyCount;
+
+    if (m_log)
+    {
+        fprintf(m_log, "%llu,%.3f,%.3f\n", m_frameIndex, elapsedMs, frameMs);
+        if ((m_frameIndex % 60) == 59)
+            fflush(m_log);
+        if ((m_frameIndex % 300) == 299)
+            WriteSummary();
+    }
+    ++m_frameIndex;
+}
+
+void CD3D11FrameStats::WriteSummary()
+{
+    if (!m_log || m_historyCount == 0)
+        return;
+
+    float sorted[kHistorySize];
+    double sum = 0.0;
+    for (UINT i = 0; i < m_historyCount; ++i)
+    {
+        sorted[i] = m_history[i];
+        sum += sorted[i];
+    }
+    std::sort(sorted, sorted + m_historyCount);
+
+    UINT over50 = 0;
+    for (UINT i = 0; i < m_historyCount; ++i)
+    {
+        if (sorted[i] > 50.0f)
+            ++over50;
+    }
+    const UINT p50 = static_cast<UINT>((m_historyCount - 1) * 0.50 + 0.5);
+    const UINT p95 = static_cast<UINT>((m_historyCount - 1) * 0.95 + 0.5);
+    fprintf(m_log,
+            "# window samples=%u avg_ms=%.3f p50_ms=%.3f p95_ms=%.3f max_ms=%.3f over50=%u\n",
+            m_historyCount, sum / m_historyCount, sorted[p50], sorted[p95],
+            sorted[m_historyCount - 1], over50);
+    fflush(m_log);
+}
 
 CD3D11Backend::CD3D11Backend()
     : m_swapChain(NULL), m_device(NULL), m_context(NULL), m_backBuffer(NULL),
@@ -65,6 +191,8 @@ HRESULT CD3D11Backend::Initialize(HWND window, UINT width, UINT height, bool win
         m_height = height;
         hr = Create2DPipeline();
     }
+    if (SUCCEEDED(hr))
+        m_frameStats.Initialize();
     if (FAILED(hr))
         Shutdown();
     return hr;
@@ -315,6 +443,7 @@ HRESULT CD3D11Backend::Present(UINT syncInterval)
 {
     if (!IsInitialized())
         return E_UNEXPECTED;
+    m_frameStats.RecordPresent();
     HRESULT hr = m_swapChain->Present(syncInterval, 0);
     // Not in the original (dx11): after a fullscreen resize the chain can report occluded; the
     // frame is simply presented again next tick. Without this the screen stays on the last
@@ -326,6 +455,7 @@ HRESULT CD3D11Backend::Present(UINT syncInterval)
 
 void CD3D11Backend::Shutdown()
 {
+    m_frameStats.Shutdown();
     m_in2D = false;
     if (m_whiteTexture) { m_whiteTexture->Release(); m_whiteTexture = NULL; }
     if (m_blendState) { m_blendState->Release(); m_blendState = NULL; }
