@@ -1026,12 +1026,81 @@ throughout.
   installed client restored to `DF286212...`. Clean dx9 build hash
   `8DDD5750...` completed all route markers at 20:44-20:45 (dx9 does not
   write the dx11 frame CSV) and restored the same backup hash.
+- **Profiling round 20 (mesh payload split; temporary dx11-only
+  `Dx11MeshProf.h` with timers in `JArchiveFm.cpp`, `CPrimMesh.cpp`,
+  `ResourceMgr.cpp`, `CCompoundObj.cpp` and an `SWorld.cpp` area scope,
+  removed before the code commit):** same route, 14 AREA calls; warm
+  `meshprof20f` totals. ARCH archive reads `dll` 132.48 ms / 20,544 reads
+  / 63,221,116 bytes (`jar` 125.51 ms, `refill` 11.49). PM loads 3,223
+  calls: total 351.65, open 17.95, hdr 34.70 (name 1.09, size 0.23, read
+  32.79), data 122.48 (dll 82.19 ms / 4,880 reads / 48,292,869 bytes,
+  jar 83.62, refill 0.03, vec 35.13, own 1.45), close 0.75, build 174.47
+  (cloth 0.08, skLod 4.11, ensure 135.63 / 466, lod 34.39 / 2,718);
+  PM `inclDll` 114.25 ms / 11,326 reads / 58,444,865 bytes. Shared
+  `GFXFileManager.dll` read time dominates the file bytes; our archive
+  copy/refill overhead is small (`data.own` 1.45 ms) and `ensure` is the
+  synchronous skinned-texture load path counted as DDS work in round 19.
+  Client-owned mesh work inside PM data/build: vertex vector `reserve`
+  9.30 ms and fill `resize` 23.29 (plus skin/skinned 0.06, triangles 1.33,
+  cloth 0.18), progressive-mesh LOD build `lod0` 4.85 + `lodN` 29.18
+  (includes step counters) and `skLod` 4.11. `.d` loads 183 calls /
+  180.33 ms: `resLoad` 159.92 / 395 overlapping PM and texture loads,
+  `resAdd` 17.77 / 395, `inclDll` 12.42 / 3,214 reads / 7,847,483 bytes.
+  `.r` loads 766 calls / 1,070.15 ms: `body` 1,053.52 (`inclDll` 124.20 /
+  18,732 / 60,814,641 bytes), also overlapping PM and texture work.
+- **Profiling round 20 LOD split (temporary dx11-only timers in
+  `CPrimMesh.cpp`, removed before the code commit):** same route; before
+  `lodprof20before` (profile build `BB7D43A7...`): non-skinned
+  `BuildLodIndices` 2,912 calls / 693,875 triangles / 1,136,519 vertices
+  total 29.62 ms (`lod0` 5.42, `lodN` 24.21), with 2,093 calls (369,841
+  triangles) having `m_field7C == 0`; skinned `BuildSkinnedLodIndices`
+  466 calls / 52,026 triangles / 99,489 vertices total 3.58 ms (`lod0`
+  0.57, `lodN` 3.01), with 413 calls (35,608 triangles) at `m_field7C ==
+  0`. When `m_field7C == 0` the cut equals the vertex count, so no corner
+  can collapse and levels 1-4 are plain copies of the triangle list.
+- **Optimization `357ce547` (dx11 only):** LOD0 is flattened with one
+  `memcpy` of the `Elem6` triangle list; each level is built by
+  `BuildLodIndexLevel`, which copies the triangle list directly when the
+  cut is at or past the end of the vertex list (covers all `m_field7C ==
+  0` meshes) and otherwise runs the collapse walk over `[cut, vertex
+  count)` into a raw output pointer. dx9 keeps the original loops. A
+  per-vertex collapse-root cache was also tried and dropped:
+  `lodprof20after`/`lodprof20after2` measured 20.37 / 20.08 ms (A) and
+  1.92 / 2.16 ms (B), slower than the direct walk.
+- **LOD build timing after (instrumented `lodprof20fast`, profile build
+  `6249B5A5...`; `lodprof20fast2` repeat):** counts 2,915 calls /
+  694,474 triangles in `fast2` vs before's 2,912 / 693,875 (route loads
+  vary slightly): `BuildLodIndices` 29.62 -> 16.90 ms (-12.72, -42.9%),
+  `lod0` 5.42 -> 2.47 and `lodN` 24.21 -> 14.44; skinned counts identical
+  (466 / 52,026 / 99,489): `BuildSkinnedLodIndices` 3.58 -> 1.54 ms
+  (-2.04, -57.0%), `lod0` 0.57 -> 0.27 and `lodN` 3.01 -> 1.27.
+  Combined 33.20 -> 18.44 ms (-14.76); the first fast run measured 16.57
+  / 1.69 ms with fewer loaded triangles. No steady-frame claim.
+- **Unit tests:** clean dx11 build after removing the temporary timers:
+  `D3D11RendererTest`, `D3D11StateTest` and `D3D11EffectsTest` all exited
+  0 (EffectsTest 26 cases, 0 failures).
+- **In-world check (final build, clean dx11 hash `E9373AF9...`):** dx11
+  visual route `round20vis4` at 21:55-21:57 (spawn, Jangan with move, Lake
+  Forest with move; 10 shots) all gold 707, no `dx11_shader_errors.log`;
+  earlier runs of the same hash hit the known GDI capture artifacts
+  (`round20vis` world-only `town_pos`, `round20vis2` world-only
+  `spawn_pos`) or stayed at character select (`round20vis3`) and were not
+  counted; installed client restored to `DF286212...`. Clean dx9 build
+  hash `DB417866...` completed all route markers at 21:58-21:59 (dx9 does
+  not write the dx11 frame CSV) and restored the same backup hash.
 - **Next Phase 2 targets (measured, not yet done):** route DDS path is now
   `CreateFromDDS` 639.64 ms / 2,447 calls (create 297.07 incl. 1,572 direct
   uploads, 875 GPU-mip top-level uploads 169.78 ms / 250,937,344 bytes, DXT
   decode 141.31 ms / 863 decodes / 62.0M px, SRV 15.92, `GenerateMips` 8.14,
   scratch/parse gap 7.42) and archive record reads 676.47 ms in the earlier
-  split; mesh payload reads (`pm data` 163.60 ms) and `pm hdr` 67.96 ms;
+  split; mesh payload is mostly the shared `GFXFileManager.dll` read path
+  (`meshprof20f`: `pm hdr` 34.70 ms with read 32.79; `pm data` 122.48 ms
+  with dll 82.19 / 48.3 MB, jar 83.62, own 1.45; `resAdd` 17.77 ms / 395);
+  client-owned mesh work left: vertex vector reserve+fill 34.16 ms
+  (`vecRsrv` 9.30 + `rszV` 23.29 + small fills; a temporary `resize(count)`
+  probe measured `rszV` 23.29 -> 16.7-17.1 ms but was reverted because
+  short-read fill values differed), LOD build 18.44 ms after `357ce547`,
+  and `ensure` 135.63 ms / 466 on the round-19 DDS path;
   `LoadCompoundArchive` `.d` loads (`545A` 162.83 ms / 16); object
   `BuildRenderBuffers` remaining: `mesh` conversion 23.10 ms / 1.1M verts,
   `fill` 19.48 ms, `idx` 7.10 ms, skinned loop 1.53 ms / 22,795 verts and
