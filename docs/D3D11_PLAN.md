@@ -1565,6 +1565,50 @@ throughout.
   `round25cachefix_dx9` repeated the same stops with all captures gold
   707 and no retries. Installed client restored and hash-checked after
   both routes: exe `DF286212...`, DLL `1097CE40...`.
+- **Fix `3ce01805` (dx11 P8 DDS decoding):** `t_dhorse2_03.ddj` and
+  `t_dhorse3_03.ddj` are valid 8-bit palette-indexed DDS records
+  (`DDPF_PALETTEINDEXED8`, flag 0x20, 8 bpp, 256x256, 9 mips, 1024-byte
+  palette, 88,533-byte DDS / 88,553-byte entry). `CreateFromDDS` handled
+  only FOURCC, V8U8 and RGB(A) flags, so P8 fell through with
+  `D3DFMT_UNKNOWN`, `MapFormat` returned NULL and the loader reported
+  `async 0` even after the `SDDJRecord::nSize` fix. The palette path maps
+  P8 to `X8R8G8B8`, requires the 1024-byte RGBA palette after the 128-byte
+  header, expands every entry to `0xff000000 | R<<16 | G<<8 | B` (ignoring
+  the palette alpha byte, as D3DX does), decodes stored mip levels with
+  the same palette, and handles single-level `fullMipChain` through the
+  existing CPU/GPU mip generation path (the NPOT stretch conversion
+  clears the palette flag once it expands to 32-bit). Unit tests in
+  `D3D11StateTest.cpp` cover stored mips, top/mip palette expansion,
+  truncated palette and payload rejection, and single-level P8 with
+  `allowGpuMips=false`. Standalone tests after removing the temporary
+  logger: `D3D11RendererTest`, `D3D11StateTest` and `D3D11EffectsTest`
+  all exited 0 (EffectsTest 26 cases, 0 failures); `git diff --check`
+  clean. A standalone `P8ActualProbe.exe` decoded both actual records:
+  `w=256 h=256 levels=9 format=22 dxgi=88 row0[0]=ff4e413f
+  row0[1]=ff4e413f failures=0`. In-world verification with temporary
+  dx11-only `OPENVSRO_DX11_DDJ_LOG` instrumentation (removed before
+  commit) and temporary character state restored afterwards: after
+  equipping `ITEM_CH_M_TRADE_SUIT_TRADER_01` (46557) in job-suit slot 8,
+  using `ITEM_COS_T_DHORSE2` logged
+  `async 1 prim\mtrl\cos\cart\t_dhorse2_03.ddj fmt=22 levels=9`; the
+  mounted cart rendered and arrow-key riding moved the HUD position from
+  `X:6432 Y:1094` to `X:6425 Y:1089`. PgUp -> Yes destroyed it and
+  deleted `_CharCOS`/`_InvCOS`. Using `ITEM_COS_T_DHORSE3` logged
+  `async 1 prim\mtrl\cos\cart\t_dhorse3_03.ddj fmt=22 levels=9`; the
+  white horse cart rendered and moved from `X:6424 Y:1098` to
+  `X:6423 Y:1060`, then PgUp -> Yes destroyed it and cleared the COS
+  rows. Character level/job/inventory/free-item/COS state and
+  `_CharTrijobSafeTrade` were restored to baseline, backup tables dropped
+  and the test-generated server dump removed. Clean dx11 build
+  `CEAFDD43...` with DLL `8D122CA2...` route `p8vdx11` visited spawn
+  Jangan, Hotan, Constantinople, Samarkand, Niya Remains, Lake Forest
+  pavilion and back to Jangan; all markers gold 707 (one transient
+  `jangan_return` gold 0 retried to 707), `/GetCurPos` captured at each
+  stop, with no new dump and no `dx11_shader_errors.log`. Clean dx9
+  build `DB0179E1...` with DLL `78E71287...` route `p8vdx9` repeated the
+  same stops with all captures gold 707 and no retries. Installed client
+  restored and hash-checked after both routes: exe `DF286212...`, DLL
+  `1097CE40...`.
 - **Next Phase 2 targets (measured, not yet done):** route DDS path
   round-19 split was `CreateFromDDS` 639.64 ms / 2,447 calls (create
   297.07 incl. 1,572 direct uploads, 875 GPU-mip top-level uploads
