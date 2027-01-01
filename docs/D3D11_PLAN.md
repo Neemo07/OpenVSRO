@@ -1277,12 +1277,69 @@ throughout.
   work to do; renderer and test files are dx11-only) completed all route
   markers (dx9 does not write the dx11 frame CSV) and restored the same
   backup hash.
-- **Next Phase 2 targets (measured, not yet done):** route DDS path is now
-  `CreateFromDDS` 639.64 ms / 2,447 calls (create 297.07 incl. 1,572 direct
-  uploads, 875 GPU-mip top-level uploads 169.78 ms / 250,937,344 bytes, DXT
-  decode 141.31 ms / 863 decodes / 62.0M px, SRV 15.92, `GenerateMips` 8.14,
-  scratch/parse gap 7.42) and archive record reads 676.47 ms in the earlier
-  split; mesh payload is mostly the shared `GFXFileManager.dll` read path
+- **Profiling round 24 (`DecodeBlocks` split; temporary dx11-only
+  `Dx11DdsProf.h` plus timers in `CD3D11Texture.cpp`, removed before the
+  code commit):** same route, logging every `DecodeBlocks` call
+  (format, width, height, call site, duration) and total `CreateFromDDS`
+  duration. Two alternating baseline/candidate pairs: baseline profile
+  builds `697870FA...` (`tex24_b1`, `tex24_b2`) vs candidate `571B0241...`
+  (`tex24_c1`, `tex24_c2`); all events ran on one thread in each process.
+  Every route decode used site 1 (full-chain DXT expansion); site 0 (the
+  power-of-two stretch path) ran zero times. Pair 1 had only DXT1 and
+  DXT3, 387 decodes / 51,148,800 px, in both runs: baseline
+  `CreateFromDDS` total 706.778 ms and decode 123.103 ms (DXT1 221 calls
+  / 80.203 ms, DXT3 166 / 42.900); candidate total 660.984 ms and decode
+  98.361 ms (DXT1 62.469, DXT3 35.892). Pair 2 loaded a larger
+  DDS set (baseline `CreateFromDDS` 6399 calls / 1549.376 ms, candidate
+  6383 / 1427.732) with 960 vs 957 decodes / 68.13M vs 67.86M px:
+  baseline decode 176.686 ms (DXT1 695 / 124.861, DXT3 213 / 49.296,
+  DXT2 52 / 2.529) vs candidate 135.922 ms (DXT1 693 / 91.777,
+  DXT3 212 / 41.673, DXT2 52 / 2.472). Route DDS counts vary between
+  runs; comparisons use each pair's own counts and per-pixel rates.
+- **Optimization `b858dbfa` (dx11 only):** full 4 x 4 DXT1/2/3 blocks
+  expand a whole 4-pixel row through one SSSE3 `pshufb` from the
+  four-colour palette, driven by a 256-entry 16-byte row mask table and
+  a 256-entry DXT2/3 alpha-pair table; partial edge blocks keep the
+  scalar bounds-checked path, DXT4/5 are unchanged, and a cached CPUID
+  SSSE3 check falls back to the existing scalar decoder on older CPUs.
+  The palette calculation is shared as `BlockColors`. `D3D11StateTest`
+  gained a full-chain DXT2 case, a 5 x 5 DXT1 partial-edge case and a
+  5 x 5 DXT3 partial-alpha-edge case. Temporary equivalence harness:
+  27,410 comparisons over DXT1..5, sizes 1..37 and large/odd sizes
+  (including 300x250 and 511x257) were bit-identical to the previous
+  decoder.
+- **Decode timing after (same temporary logging, two pairs):** pair 1
+  decode 123.103 -> 98.361 ms (-24.742, -20.1%); pair 2 176.686 ->
+  135.922 ms (-40.764, -23.1%). Combined weighted decode 299.789 ->
+  234.283 ms (-65.506, -21.9%; 2.513 -> 1.969 ns/px). By format over
+  both pairs: DXT1 205.064 -> 154.246 ms on 916 / 914 calls (-50.818,
+  -24.8%; 2.405 -> 1.812 ns/px), DXT3 92.196 -> 77.564 ms on 379 / 378
+  calls (-14.632, -15.9%; 2.789 -> 2.356 ns/px); DXT2 (pair 2 only)
+  52 calls 2.529 -> 2.472 ms (2.661 -> 2.602 ns/px, small share).
+  Logged `CreateFromDDS` total fell 706.778 -> 660.984 ms in pair 1 and
+  1549.376 -> 1427.732 ms in pair 2 (-6.5% / -7.9%). Overall frame CSV
+  was not used for a steady-frame claim.
+- **Unit tests:** clean dx11 build after removing the temporary logging:
+  `D3D11RendererTest`, `D3D11StateTest` and `D3D11EffectsTest` all exited
+  0 (EffectsTest 26 cases, 0 failures); StateTest passed the new DXT2
+  and edge-block cases.
+- **In-world check (final build, clean dx11 hash `3CA49115...`):** dx11
+  visual route `round24vis2` (spawn, Jangan with move, Lake Forest with
+  move; 10 shots) all gold 707, no `dx11_shader_errors.log`; an earlier
+  `round24vis` run on clean build `8CE443CF...` also had 10/10 gold 707.
+  Installed client restored to `DF286212...`. Clean dx9 build hash
+  `BFF07D9B...` (no work to do; renderer and test files are dx11-only)
+  completed all route markers (`round24dx9`; dx9 does not write the dx11
+  frame CSV) and restored the same backup hash.
+- **Next Phase 2 targets (measured, not yet done):** route DDS path
+  round-19 split was `CreateFromDDS` 639.64 ms / 2,447 calls (create
+  297.07 incl. 1,572 direct uploads, 875 GPU-mip top-level uploads
+  169.78 ms / 250,937,344 bytes, DXT decode 141.31 ms / 863 decodes /
+  62.0M px, SRV 15.92, `GenerateMips` 8.14, scratch/parse gap 7.42);
+  round 24 `b858dbfa` cut decode 21.9% on its own route, leaving
+  create/upload/SRV/`GenerateMips` and archive record reads 676.47 ms in
+  the earlier split; mesh payload is mostly the shared `GFXFileManager.dll`
+  read path
   (`meshprof20f`: `pm hdr` 34.70 ms with read 32.79; `pm data` 122.48 ms
   with dll 82.19 / 48.3 MB, jar 83.62, own 1.45; `.d resAdd` 17.77 ms /
   395, split in round 21 at 23.63 ms / 397 instrumented with `tCreate`
@@ -1294,7 +1351,8 @@ throughout.
   small fills; a temporary `resize(count)` probe measured `rszV` 23.29 ->
   16.7-17.1 ms but was reverted because short-read fill values differed),
   LOD build 18.44 ms after `357ce547`, and `ensure` 135.63 ms / 466 on the
-  round-19 DDS path; `LoadCompoundArchive` `.d` loads (`545A` 162.83 ms /
+  round-19 DDS path (remaining client-owned DDS cost after round 24);
+  `LoadCompoundArchive` `.d` loads (`545A` 162.83 ms /
   16); object `BuildRenderBuffers` remaining: plain `mesh` block-vector
   copy was removed on the direct path by `005416a8` (round 22
   direct-capable `BuildMeshBatches` mean 60.92 -> 38.41 ms, non-fill
