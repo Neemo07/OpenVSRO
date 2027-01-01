@@ -496,6 +496,78 @@ static void CheckTextures(CD3D11StateMgr& states)
         dxt3Tex->Release();
     }
 
+    // DXT2 decodes like DXT3 on the full-chain path.
+    dxt3[1 + 20] = D3DFMT_DXT2;
+    CD3D11Texture* dxt2Tex = CD3D11Texture::CreateFromDDS(g_device, dxt3, sizeof(dxt3), true);
+    CHECK(dxt2Tex != NULL && dxt2Tex->Format() == D3DFMT_A8R8G8B8);
+    if (dxt2Tex)
+    {
+        D3DLOCKED_RECT locked;
+        CHECK(SUCCEEDED(dxt2Tex->Lock(&locked, NULL)));
+        const DWORD* row = reinterpret_cast<const DWORD*>(locked.pBits);
+        CHECK(row[0] == 0x00ff0000);
+        CHECK(row[1] == 0x110000ff);
+        dxt2Tex->Unlock();
+        dxt2Tex->Release();
+    }
+
+    // 5 x 5 DXT1 rounds up to 8 x 8: the four blocks are red, green, blue and white. Stretch samples
+    // the partial edge blocks at the far corners, checking their decoded texels.
+    DWORD dxt1Edge[32 + 8] = { 0x20534444, 124, 0, 5, 5 };
+    dxt1Edge[1 + 19] = 4;
+    dxt1Edge[1 + 20] = D3DFMT_DXT1;
+    const DWORD edgeColors[4] = { 0x0000f800, 0x000007e0, 0x0000001f, 0x0000ffff };
+    for (int block = 0; block < 4; ++block)
+    {
+        dxt1Edge[32 + 2 * block] = edgeColors[block];
+        dxt1Edge[32 + 2 * block + 1] = 0;
+    }
+    CD3D11Texture* dxt1EdgeTex = CD3D11Texture::CreateFromDDS(g_device, dxt1Edge, sizeof(dxt1Edge), true);
+    CHECK(dxt1EdgeTex != NULL && dxt1EdgeTex->Format() == D3DFMT_A8R8G8B8);
+    if (dxt1EdgeTex)
+    {
+        D3DLOCKED_RECT locked;
+        CHECK(SUCCEEDED(dxt1EdgeTex->Lock(&locked, NULL)));
+        const DWORD* row = reinterpret_cast<const DWORD*>(locked.pBits);
+        CHECK(row[0] == 0xffff0000);
+        CHECK(row[7] == 0xff00ff00);
+        row = reinterpret_cast<const DWORD*>(static_cast<const BYTE*>(locked.pBits) + 7 * locked.Pitch);
+        CHECK(row[0] == 0xff0000ff);
+        CHECK(row[7] == 0xffffffff);
+        dxt1EdgeTex->Unlock();
+        dxt1EdgeTex->Release();
+    }
+
+    // 5 x 5 DXT3 with the same colours and alpha nibbles 1, 2, 3, 4 in the four blocks checks the
+    // partial alpha edge blocks too.
+    DWORD dxt3Edge[32 + 16] = { 0x20534444, 124, 0, 5, 5 };
+    dxt3Edge[1 + 19] = 4;
+    dxt3Edge[1 + 20] = D3DFMT_DXT3;
+    for (int block = 0; block < 4; ++block)
+    {
+        BYTE* b = reinterpret_cast<BYTE*>(&dxt3Edge[32]) + block * 16;
+        const BYTE alpha = static_cast<BYTE>((block + 1) * 17);
+        memset(b, alpha, 8);
+        WORD color0 = static_cast<WORD>(edgeColors[block]);
+        memcpy(b + 8, &color0, 2);
+        memset(b + 10, 0, 6);
+    }
+    CD3D11Texture* dxt3EdgeTex = CD3D11Texture::CreateFromDDS(g_device, dxt3Edge, sizeof(dxt3Edge), true);
+    CHECK(dxt3EdgeTex != NULL && dxt3EdgeTex->Format() == D3DFMT_A8R8G8B8);
+    if (dxt3EdgeTex)
+    {
+        D3DLOCKED_RECT locked;
+        CHECK(SUCCEEDED(dxt3EdgeTex->Lock(&locked, NULL)));
+        const DWORD* row = reinterpret_cast<const DWORD*>(locked.pBits);
+        CHECK(row[0] == 0x11ff0000);
+        CHECK(row[7] == 0x2200ff00);
+        row = reinterpret_cast<const DWORD*>(static_cast<const BYTE*>(locked.pBits) + 7 * locked.Pitch);
+        CHECK(row[0] == 0x330000ff);
+        CHECK(row[7] == 0x44ffffff);
+        dxt3EdgeTex->Unlock();
+        dxt3EdgeTex->Release();
+    }
+
     // DXT5: the 3-bit alpha indices select the 8-entry ramp (255 -> 0 here).
     DWORD dxt5[32 + 16] = { 0x20534444, 124, 0, 8, 8 };
     dxt5[1 + 19] = 4;

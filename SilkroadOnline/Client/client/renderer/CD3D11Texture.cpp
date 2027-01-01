@@ -4,6 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <vector>
+#include <emmintrin.h>
+#include <intrin.h>
+#include <tmmintrin.h>
 
 namespace
 {
@@ -94,9 +97,166 @@ namespace
         }
     }
 
+    // Four-entry colour palette of a DXT block as A8R8G8B8. DXT1 three-colour mode leaves its
+    // fourth entry transparent black; DXT2..5 palettes leave the alpha byte clear until it is ORed in.
+    void BlockColors(const WORD c[2], bool alphaBlock, DWORD color[4])
+    {
+        const int r0 = c[0] >> 11, g0 = (c[0] >> 5) & 63, b0 = c[0] & 31;
+        const int r1 = c[1] >> 11, g1 = (c[1] >> 5) & 63, b1 = c[1] & 31;
+        const int cr0 = (r0 << 3) | (r0 >> 2), cg0 = (g0 << 2) | (g0 >> 4), cb0 = (b0 << 3) | (b0 >> 2);
+        const int cr1 = (r1 << 3) | (r1 >> 2), cg1 = (g1 << 2) | (g1 >> 4), cb1 = (b1 << 3) | (b1 >> 2);
+        const bool three = !alphaBlock && c[0] <= c[1];
+        color[0] = (static_cast<DWORD>(cr0) << 16) | (static_cast<DWORD>(cg0) << 8) | cb0;
+        color[1] = (static_cast<DWORD>(cr1) << 16) | (static_cast<DWORD>(cg1) << 8) | cb1;
+        if (three)
+        {
+            color[2] = (static_cast<DWORD>((cr0 + cr1) / 2) << 16) |
+                       (static_cast<DWORD>((cg0 + cg1) / 2) << 8) | ((cb0 + cb1) / 2);
+            color[3] = 0;
+        }
+        else
+        {
+            color[2] = (static_cast<DWORD>((2 * cr0 + cr1) / 3) << 16) |
+                       (static_cast<DWORD>((2 * cg0 + cg1) / 3) << 8) | ((2 * cb0 + cb1) / 3);
+            color[3] = (static_cast<DWORD>((cr0 + 2 * cr1) / 3) << 16) |
+                       (static_cast<DWORD>((cg0 + 2 * cg1) / 3) << 8) | ((cb0 + 2 * cb1) / 3);
+        }
+        if (!alphaBlock)
+        {
+            color[0] |= 0xFF000000;
+            color[1] |= 0xFF000000;
+            color[2] |= 0xFF000000;
+            if (!three)
+                color[3] |= 0xFF000000;
+        }
+    }
+
+    // Lookup tables for the SSSE3 full-block path: one pshufb control row per 8-bit colour index
+    // row, and two DXT2/3 alpha-only dwords per 8-bit alpha nibble pair.
+    struct DecodeTables
+    {
+        __declspec(align(16)) BYTE shuffle[256][16];
+        __declspec(align(16)) BYTE alpha[256][8];
+
+        DecodeTables()
+        {
+            for (int b = 0; b < 256; ++b)
+            {
+                for (int p = 0; p < 4; ++p)
+                {
+                    const int index = (b >> (2 * p)) & 3;
+                    for (int c = 0; c < 4; ++c)
+                        shuffle[b][p * 4 + c] = static_cast<BYTE>(index * 4 + c);
+                }
+                memset(alpha[b], 0, sizeof(alpha[b]));
+                alpha[b][3] = static_cast<BYTE>((b & 15) * 17);
+                alpha[b][7] = static_cast<BYTE>((b >> 4) * 17);
+            }
+        }
+    };
+
+    const DecodeTables& Tables()
+    {
+        static const DecodeTables tables;
+        return tables;
+    }
+
+    bool DetectSsse3()
+    {
+        int info[4];
+        __cpuid(info, 1);
+        return (info[2] & (1 << 9)) != 0;
+    }
+
+    bool HasSsse3()
+    {
+        static const bool supported = DetectSsse3();
+        return supported;
+    }
+
+    // DXT1/2/3 images: full 4 x 4 blocks expand a whole row through one palette shuffle, edge
+    // blocks keep the scalar bounds-checked path.
+    void DecodeBlocksFast(const BYTE* from, D3DFORMAT format, UINT width, UINT height, DWORD* to)
+    {
+        const bool alphaBlock = format != D3DFMT_DXT1;
+        const UINT blockBytes = alphaBlock ? 16 : 8;
+        const DecodeTables& tables = Tables();
+        for (UINT by = 0; by < height; by += 4)
+        {
+            const bool fullHeight = by + 4 <= height;
+            for (UINT bx = 0; bx < width; bx += 4)
+            {
+                const BYTE* block = from;
+                from += blockBytes;
+                unsigned __int64 alphaBits = 0;
+                if (alphaBlock)
+                {
+                    memcpy(&alphaBits, block, 8);
+                    block += 8;
+                }
+                WORD c[2];
+                DWORD indices;
+                memcpy(c, block, 4);
+                memcpy(&indices, block + 4, 4);
+                DWORD color[4];
+                BlockColors(c, alphaBlock, color);
+                if (fullHeight && bx + 4 <= width)
+                {
+                    DWORD* dst = to + by * width + bx;
+                    const __m128i palette = _mm_setr_epi32(color[0], color[1], color[2], color[3]);
+                    if (!alphaBlock)
+                    {
+                        for (int row = 0; row < 4; ++row, dst += width)
+                        {
+                            const BYTE bits = static_cast<BYTE>(indices >> (8 * row));
+                            const __m128i mask = _mm_load_si128(
+                                reinterpret_cast<const __m128i*>(tables.shuffle[bits]));
+                            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), _mm_shuffle_epi8(palette, mask));
+                        }
+                    }
+                    else
+                    {
+                        for (int row = 0; row < 4; ++row, dst += width)
+                        {
+                            const BYTE bits = static_cast<BYTE>(indices >> (8 * row));
+                            const __m128i mask = _mm_load_si128(
+                                reinterpret_cast<const __m128i*>(tables.shuffle[bits]));
+                            __m128i pixel = _mm_shuffle_epi8(palette, mask);
+                            const unsigned rowBits = static_cast<unsigned>(alphaBits >> (16 * row)) & 0xffff;
+                            const __m128i low = _mm_loadl_epi64(
+                                reinterpret_cast<const __m128i*>(tables.alpha[rowBits & 0xff]));
+                            const __m128i high = _mm_loadl_epi64(
+                                reinterpret_cast<const __m128i*>(tables.alpha[rowBits >> 8]));
+                            pixel = _mm_or_si128(pixel, _mm_unpacklo_epi64(low, high));
+                            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), pixel);
+                        }
+                    }
+                }
+                else
+                {
+                    for (UINT i = 0; i < 16; ++i)
+                    {
+                        const UINT x = bx + i % 4, y = by + i / 4;
+                        if (x >= width || y >= height)
+                            continue;
+                        DWORD value = color[(indices >> (2 * i)) & 3];
+                        if (alphaBlock)
+                            value |= (static_cast<DWORD>((alphaBits >> (4 * i)) & 15) * 17) << 24;
+                        to[y * width + x] = value;
+                    }
+                }
+            }
+        }
+    }
+
     // A DXT1..5 image as A8R8G8B8.
     void DecodeBlocks(const BYTE* from, D3DFORMAT format, UINT width, UINT height, DWORD* to)
     {
+        if ((format == D3DFMT_DXT1 || format == D3DFMT_DXT2 || format == D3DFMT_DXT3) && HasSsse3())
+        {
+            DecodeBlocksFast(from, format, width, height, to);
+            return;
+        }
         const bool alphaBlock = format != D3DFMT_DXT1;
         const bool ramp = format == D3DFMT_DXT4 || format == D3DFMT_DXT5;
         const UINT blockBytes = alphaBlock ? 16 : 8;
@@ -128,35 +288,8 @@ namespace
                 DWORD indices;
                 memcpy(c, block, 4);
                 memcpy(&indices, block + 4, 4);
-                const int r0 = c[0] >> 11, g0 = (c[0] >> 5) & 63, b0 = c[0] & 31;
-                const int r1 = c[1] >> 11, g1 = (c[1] >> 5) & 63, b1 = c[1] & 31;
-                const int cr0 = (r0 << 3) | (r0 >> 2), cg0 = (g0 << 2) | (g0 >> 4), cb0 = (b0 << 3) | (b0 >> 2);
-                const int cr1 = (r1 << 3) | (r1 >> 2), cg1 = (g1 << 2) | (g1 >> 4), cb1 = (b1 << 3) | (b1 >> 2);
-                const bool three = !alphaBlock && c[0] <= c[1];
                 DWORD color[4];
-                color[0] = (static_cast<DWORD>(cr0) << 16) | (static_cast<DWORD>(cg0) << 8) | cb0;
-                color[1] = (static_cast<DWORD>(cr1) << 16) | (static_cast<DWORD>(cg1) << 8) | cb1;
-                if (three)
-                {
-                    color[2] = (static_cast<DWORD>((cr0 + cr1) / 2) << 16) |
-                               (static_cast<DWORD>((cg0 + cg1) / 2) << 8) | ((cb0 + cb1) / 2);
-                    color[3] = 0;
-                }
-                else
-                {
-                    color[2] = (static_cast<DWORD>((2 * cr0 + cr1) / 3) << 16) |
-                               (static_cast<DWORD>((2 * cg0 + cg1) / 3) << 8) | ((2 * cb0 + cb1) / 3);
-                    color[3] = (static_cast<DWORD>((cr0 + 2 * cr1) / 3) << 16) |
-                               (static_cast<DWORD>((cg0 + 2 * cg1) / 3) << 8) | ((cb0 + 2 * cb1) / 3);
-                }
-                if (!alphaBlock)
-                {
-                    color[0] |= 0xFF000000;
-                    color[1] |= 0xFF000000;
-                    color[2] |= 0xFF000000;
-                    if (!three)
-                        color[3] |= 0xFF000000;
-                }
+                BlockColors(c, alphaBlock, color);
                 if (fullHeight && bx + 4 <= width)
                 {
                     DWORD* dst = to + by * width + bx;
