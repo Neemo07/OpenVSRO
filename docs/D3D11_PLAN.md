@@ -485,7 +485,7 @@ throughout.
   - `SDDJRecord::nSize` is never populated, so `GetImageSize()` reads stale
     scratch bytes (logged as 4294967288 for many records) and the size
     bounds in `CreateFromDDS` do not catch truncated data in practice.
-    Observed, not fixed yet.
+    Observed then; fixed in `9ba0709c` (below).
 - **Optimization `c057a39b` (dx11 only):** `CD3D11Texture::CreateFromDDS`
   creates full-chain 32-bit 2D textures with `D3D11_BIND_RENDER_TARGET` +
   `D3D11_RESOURCE_MISC_GENERATE_MIPS`, uploads only level 0, and calls
@@ -1460,6 +1460,35 @@ throughout.
   `1097CE40...`. Clean dx9 build
   unchanged `1C11422B...` route `dx9verify` (Lake pavilion, Niya Remains,
   Jangan) completed all markers gold 707 and restored the same backup hash.
+- **Fix `9ba0709c` (shared DDJ loaders; applies to both renderers):**
+  both `CreateTextureFromDDJStream` implementations (`DDJTexture.cpp`
+  main thread, `CTextureLoadingManager.cpp` worker) read the record size
+  into a local but never stored it in `SDDJRecord::nSize`, leaving the
+  descriptor fields stale. Scanned 16,181 loose Server Data DDJ files:
+  16,169 had `nSize == file length - 12`; 12 horse/hat files
+  (`c_dhorse1_02`, `c_dhorse5_02`, `c_dhorse6_02`, `c_horse_1..3`,
+  `t_dhorse2_02`/`03`, `t_dhorse3_02`/`03`,
+  `avatar_m_2017_saytan_hat`, `avatar_w_2017_saytan_hat`) overstate
+  `nSize` by 256 or 65536 bytes while carrying a complete DDS. The shipped
+  client `Data.pk2` entries for those 12 files have the same overstatement,
+  and `CPFileManager::Read` clamps reads to the open entry/file end and
+  returns TRUE on a short read. Both loaders now validate the first size
+  read and the body read, store the bytes actually read plus the size field
+  in `nSize` (so `GetImageSize()` matches the readable DDS payload for both
+  loose and packed records), reject an empty image, and
+  `SDDJRecord::GetImageSize()` returns 0 for `nSize <= 8`; the worker also
+  clears its scratch capacity when `malloc` fails.
+- **Unit tests:** clean dx11 build after the fix: `D3D11RendererTest`,
+  `D3D11StateTest` and `D3D11EffectsTest` all exited 0 (EffectsTest 26
+  cases, 0 failures); `git diff --check` and `check_reinvention.py` clean.
+- **In-world check after fix:** clean dx11 build `2DC25420...` route
+  `ddjfix` visited spawn Jangan, Hotan, Constantinople, Samarkand, Niya
+  Remains, Lake Forest pavilion and back to Jangan; every stop responded,
+  all shots showed gold 707, Lake Forest pavilion and Niya Remains were
+  intact, with no new dump and no `dx11_shader_errors.log`. Clean dx9 build
+  `A5383ABF...` route `ddjfixdx9` repeated the same stops with the same
+  result (all gold 707, no new dump). Installed client restored and
+  hash-checked after both routes: exe `DF286212...`, DLL `1097CE40...`.
 - **Next Phase 2 targets (measured, not yet done):** route DDS path
   round-19 split was `CreateFromDDS` 639.64 ms / 2,447 calls (create
   297.07 incl. 1,572 direct uploads, 875 GPU-mip top-level uploads
@@ -1496,7 +1525,7 @@ throughout.
   `PrepareRegionArea` non-texture work (block reads, mesh
   reads, terrain atlas fill); round-25 `a65517d7` cut shared DLL bulk
   reads on the route (body reads -272 ms) with a small-read cache
-  regression (+17 ms header); `SDDJRecord::nSize` correctness; cell
+  regression (+17 ms header); cell
   rasterize/acquire (~15 ms),
   steady render 3D ~46 ms and 2D ~13 ms per frame.
 
