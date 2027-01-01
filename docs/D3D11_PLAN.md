@@ -1609,6 +1609,42 @@ throughout.
   same stops with all captures gold 707 and no retries. Installed client
   restored and hash-checked after both routes: exe `DF286212...`, DLL
   `1097CE40...`.
+- **Optimization (native R5G6B5 DDS):** profiling the fixed route found
+  163 single-level R5G6B5 (`D3DFMT_R5G6B5`, 5/6/5 RGB masks, no alpha)
+  interface/loading loads, all `flag=0`; PK2 probing found 224 such DDJ
+  in `Data.pk2` (dungeon lightmaps) and 383 in `Media.pk2`. The old
+  detector fell through to `X8R8G8B8` with `convertBytes=2`, expanding
+  the texels to 32 bits and uploading through create-NULL plus
+  `UpdateSubresource`. `CD3D11Texture.cpp` now maps `D3DFMT_R5G6B5` to
+  `DXGI_FORMAT_B5G6R5_UNORM` (`blockBytes=2`) and recognizes `bits=16`,
+  masks `0xf800/0x07e0/0x001f`, alpha mask 0. Non-generating loads use
+  the native format and direct `CreateTexture2D` initial data; a
+  single-level 2D R5G6B5 image that needs `fullMipChain` still expands
+  to `X8R8G8B8` with generated mips because `B5G6R5_UNORM` has no
+  `D3D11_FORMAT_SUPPORT_MIP_AUTOGEN` on the test adapter. On the same
+  route with the temporary dx11-only profiler (removed before commit)
+  the 163 loads were 217.35 -> 23.04 ms total; create 14.64 -> 21.89 ms
+  (now including the direct initial upload), upload 201.45 -> 0.01 ms,
+  decode 0.08 -> 0.04 ms. On the 161 paths common to both runs the drop
+  was 205.53 -> 21.82 ms (the other two were loading-screen images
+  swapped by route timing: `loading_europe_2`/`start_loading_09` before
+  versus `loading_europe_1`/`start_loading_08` after). Unit tests:
+  `D3D11StateTest` checks the native format and level desc, 16-bit pitch
+  and raw texels, sampled 5/6/5 rounding, an Unlock edit and the
+  `fullMipChain` `X8R8G8B8` 2-level fallback; `D3D11RendererTest` adds
+  R5G6B5 to packed-16 DDJ verification and the create/lock/sample
+  cases; `D3D11EffectsTest` stays 26/26. All three tests exited 0 after
+  removing instrumentation; `git diff --check` and
+  `check_reinvention.py` clean. Clean dx11 build `6B0E5C2D...` and DLL
+  `8D122CA2...` route `r5vdx11` visited spawn Jangan, Hotan,
+  Constantinople, Samarkand, Niya Remains, Lake Forest pavilion and back
+  to Jangan; all captures gold 707 (one transient `constantinople_pos`
+  capture retried from 0 to 707), no new dump and no
+  `dx11_shader_errors.log`. Clean dx9 build `040DC917...` and DLL
+  `78E71287...` route `r5vdx9` completed the same stops with all
+  captures gold 707 and no retries, no new dump. Installed client
+  restored and verified after both routes: exe `DF286212...`, DLL
+  `1097CE40...`; temporary DB backup tables restored and dropped.
 - **Next Phase 2 targets (measured, not yet done):** route DDS path
   round-19 split was `CreateFromDDS` 639.64 ms / 2,447 calls (create
   297.07 incl. 1,572 direct uploads, 875 GPU-mip top-level uploads
