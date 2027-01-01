@@ -1088,6 +1088,76 @@ throughout.
   counted; installed client restored to `DF286212...`. Clean dx9 build
   hash `DB417866...` completed all route markers at 21:58-21:59 (dx9 does
   not write the dx11 frame CSV) and restored the same backup hash.
+- **Profiling round 21 (`resAdd` split; temporary dx11-only
+  `Dx11ResAddProf.h`, timers in `CCompoundObj.cpp`, `CResObject.cpp`,
+  `MtlMeshDataBatch.cpp`, `MeshDataBlock.cpp`, `CRTModPalette.cpp`,
+  `CRTModSet.cpp` and an `SWorld.cpp` area scope, removed before the code
+  commit):** same route, 14 AREA calls. First pass `resaddprof21a`
+  (profile build `D2584B82...`): `src=d` 397 calls / 29.05 ms, split
+  `tCreate` 14.36, `tFx` (`EnsureRuntimeModPalette`) 12.25 / 319 calls,
+  `tGeom` 1.64, `tEnsure` 0.39, rest <= 0.07. Path 4 (actual buffer
+  build) 77 calls / 26.34 ms (`tCreate` 14.21, `tFx` 11.61, `tGeom`
+  0.33), path 3 (buffers already present) 294 calls / 2.68 ms, path 1
+  (no materials) 26 calls / 0.04 ms. Inside path 4:
+  `BuildMeshBatches` 11.91, AddMesh 7.68, vertex-buffer create 3.55
+  (`fillInit` 0.32, `fillLoop` 3.21, `fillEnd` 0.02),
+  `BuildRenderIndexBuffers` 1.13, batch free 1.07; no lightmap batches.
+  Top single `tFx` calls were in `694E` 5.106 ms and `61A8` 3.827 ms
+  (one named modifier set, three modifiers each). `src=o` context: 7,424
+  calls / 311.19 ms, `tCreate` 106.09 (`BuildRenderBuffers` 105.28),
+  `tFx` 162.07, `tGeom` 23.17.
+- **Round 21 deeper split (`resaddprof21b`, profile build `33BDA8FF...`):**
+  `src=d` 397 calls / 23.63 ms: `tCreate` 13.29, `tFx` 7.79 / 309
+  nonzero calls, `tGeom` 1.78, `tEnsure` 0.39, rest <= 0.07. Path 4 77
+  calls / 20.72 ms: `tCreate` 13.15, `tFx` 7.03, `tGeom` 0.35;
+  `brbTotal` 13.14. `BuildMeshBatches` 11.03 = AddMesh 6.99
+  (`BuildFaceDataAndLods` 5.98, of which `ConvertMeshVerticesAndPalette`
+  5.41 with index rebase 0.87 and `resize(3*tri)` 0.50; new block 0.42,
+  new face 0.31, push 0.15), vertex-buffer create 3.42 (`fillInit` 0.31,
+  `fillLoop` 3.09, `fillEnd` 0.02); `BuildRenderIndexBuffers` 1.05;
+  batch free 0.98. The 77 path-4 builds covered 586 meshes, 163,670
+  vertices and 91,323 triangles, all unskinned and `bLod == 0`. `tFx`
+  total 7.25 ms from 221 named palettes / 278 modifiers;
+  `CRTModParticle::Initialize` dominates (`fxModInit` 6.39,
+  `fxCreateMod` 0.34) and its slow calls land in the EasyFx factory
+  creates (`61A8` 2.885, `694E` 2.281), not the `CRTModSet` loop itself.
+  `src=o` context: 7,435 calls / 214.29 ms, `tCreate` 102.51
+  (`BuildRenderBuffers` path 4 100.20), `tFx` 73.24, `tGeom` 19.71.
+- **Optimization `963d14cf` (dx11 only):** `MeshDataBlock::MeshVertex`
+  has an empty default constructor on dx11 so `resize()` in
+  `ConvertMeshVerticesAndPalette` no longer zero-fills the appended
+  block before every field is overwritten; appending `KIND_MESH`
+  vertices copies the 32 leading bytes of each `Elem44` directly with
+  `memcpy` (a static_assert pins the `Elem44::field32` offset to
+  `sizeof(MeshVertex)`), and the triangle-corner rebase writes through a
+  raw `WORD*` instead of checked `std::vector` indexing. dx9 keeps the
+  original loops and vertex type.
+- **Conversion timing after (same temporary timers; two alternating
+  baseline/candidate pairs on the same route, identical `.d` counts
+  397 / 163,670 verts / 91,323 tris):** baseline build `703FB54F...`
+  (`resaddprof21b2`, `resaddprof21b3`) vs candidate build `021041FF...`
+  (`resaddprof21e2`, `resaddprof21e3`): `.d` `fdlConv` 4.75 / 4.53 ->
+  3.21 / 3.01 ms (mean 4.64 -> 3.11, -1.53, -33.0%), split into index
+  rebase 0.90 / 0.84 -> 0.29 / 0.29 and vertex copy 3.86 / 3.68 ->
+  2.92 / 2.72; `AddMesh` 6.22 / 5.97 -> 4.64 / 4.36; `tCreate` 11.68 /
+  11.19 -> 10.34 / 9.40; `.d` `tTotal` 20.37 / 17.40 -> 17.99 / 16.99
+  (mean 18.89 -> 17.49, -1.40). Other `.d` phases did not move with the
+  change (`tFx` 6.55 / 4.14 vs 5.19 / 5.41, vertex-buffer fill 2.71 /
+  2.73 vs 3.02 / 2.60) and run-to-run speed varies; no steady-frame
+  claim. Across all `AddResource` calls (`src=o`, route loads vary
+  slightly in vertex/triangle counts), `fdlConv` 33.68 / 29.77 -> 23.88 /
+  23.78 ms.
+- **Unit tests:** clean dx11 build after removing the temporary timers:
+  `D3D11RendererTest`, `D3D11StateTest` and `D3D11EffectsTest` all exited
+  0 (EffectsTest 26 cases, 0 failures).
+- **In-world check (final build, clean dx11 hash `D5FB36F9...`):** dx11
+  visual route `round21vis2` (spawn, Jangan with move, Lake Forest with
+  move; 10 shots) all gold 707, no `dx11_shader_errors.log`; the first
+  run `round21vis` had the known first `spawn` capture artifact (gold 16,
+  remaining shots 707) and was not counted; installed client restored to
+  `DF286212...`. Clean dx9 build hash `CDB9F70B...` completed all route
+  markers (dx9 does not write the dx11 frame CSV) and restored the same
+  backup hash.
 - **Next Phase 2 targets (measured, not yet done):** route DDS path is now
   `CreateFromDDS` 639.64 ms / 2,447 calls (create 297.07 incl. 1,572 direct
   uploads, 875 GPU-mip top-level uploads 169.78 ms / 250,937,344 bytes, DXT
@@ -1095,16 +1165,23 @@ throughout.
   scratch/parse gap 7.42) and archive record reads 676.47 ms in the earlier
   split; mesh payload is mostly the shared `GFXFileManager.dll` read path
   (`meshprof20f`: `pm hdr` 34.70 ms with read 32.79; `pm data` 122.48 ms
-  with dll 82.19 / 48.3 MB, jar 83.62, own 1.45; `resAdd` 17.77 ms / 395);
-  client-owned mesh work left: vertex vector reserve+fill 34.16 ms
-  (`vecRsrv` 9.30 + `rszV` 23.29 + small fills; a temporary `resize(count)`
-  probe measured `rszV` 23.29 -> 16.7-17.1 ms but was reverted because
-  short-read fill values differed), LOD build 18.44 ms after `357ce547`,
-  and `ensure` 135.63 ms / 466 on the round-19 DDS path;
-  `LoadCompoundArchive` `.d` loads (`545A` 162.83 ms / 16); object
-  `BuildRenderBuffers` remaining: `mesh` conversion 23.10 ms / 1.1M verts,
-  `fill` 19.48 ms, `idx` 7.10 ms, skinned loop 1.53 ms / 22,795 verts and
-  weighted remap 2.27 ms / 30 calls; static-buffer allocation remaining
+  with dll 82.19 / 48.3 MB, jar 83.62, own 1.45; `.d resAdd` 17.77 ms /
+  395, split in round 21 at 23.63 ms / 397 instrumented with `tCreate`
+  13.29 and `tFx` 7.79; on that route `963d14cf` cut `.d` conversion
+  from mean 4.64 to 3.11 ms, leaving vertex-buffer fill 2.6-3.0, index
+  buffers 0.8-1.0, batch free 0.8-0.9 and the `tFx` palette/modifier
+  initialization as the remaining parts of `.d` build); client-owned mesh work left:
+  vertex vector reserve+fill 34.16 ms (`vecRsrv` 9.30 + `rszV` 23.29 +
+  small fills; a temporary `resize(count)` probe measured `rszV` 23.29 ->
+  16.7-17.1 ms but was reverted because short-read fill values differed),
+  LOD build 18.44 ms after `357ce547`, and `ensure` 135.63 ms / 466 on the
+  round-19 DDS path; `LoadCompoundArchive` `.d` loads (`545A` 162.83 ms /
+  16); object `BuildRenderBuffers` remaining: plain `mesh` conversion
+  was 23.10 ms / 1.1M verts before `963d14cf` (all `AddResource`
+  `fdlConv` 31.73 -> 23.83 ms on the round-21 route), `fill` 19.48 ms,
+  `idx` 7.10 ms, skinned conversion and weighted remap still on the old
+  path and the round-20 skinned loop 1.53 ms / 22,795 verts with weighted
+  remap 2.27 ms / 30 calls; static-buffer allocation remaining
   `malloc` 21.26 ms / 16,538 buffers (147.9 MB) in region preparation;
   `PrepareRegionArea` non-texture work (block reads, mesh reads, terrain
   atlas fill); shared `GFXFileManager.dll` read path (loading screens
