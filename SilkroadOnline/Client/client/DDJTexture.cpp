@@ -36,12 +36,22 @@ GfxTexture* CreateTextureFromDDJStream(GfxDevice* pDevice, IFileManager* pFM, HA
         return NULL;
 
     LONG nSize = 0;
-    DWORD dwRead;
-    pFM->Read(hFile, &nSize, sizeof(nSize), &dwRead);
+    DWORD dwRead = 0;
+    if ( !pFM->Read(hFile, &nSize, sizeof(nSize), &dwRead) || dwRead != sizeof(nSize)
+         || !g_pDDJScratchBuffer || nSize <= (LONG)SDDJRecord::HEADER_SIZE
+         || nSize > g_nDDJScratchBufferSize )
+        return NULL;
     // The record borrows the scratch buffer (the descriptor asserts it fits).
     CDDJMem block(g_pDDJScratchBuffer, g_nDDJScratchBufferSize, nSize);
     SDDJRecord* pRecord = reinterpret_cast<SDDJRecord*>(block.GetBuffer());
-    pFM->Read(hFile, &pRecord->dwResourceType, nSize - sizeof(pRecord->nSize), &dwRead);
+    const DWORD dwBody = (DWORD)(nSize - (LONG)sizeof(pRecord->nSize));
+    if ( !pFM->Read(hFile, &pRecord->dwResourceType, dwBody, &dwRead)
+         || dwRead < (DWORD)sizeof(pRecord->dwResourceType) )
+        return NULL;
+    // Some shipped packs overstate nSize; record the bytes actually read so GetImageSize bounds the DDS.
+    pRecord->nSize = (LONG)(dwRead + (DWORD)sizeof(pRecord->nSize));
+    if ( pRecord->GetImageSize() == 0 )
+        return NULL;
 
     D3DXIMAGE_INFO info = { 0, 0, 0, 1, D3DFMT_DXT1, D3DRTYPE_TEXTURE, D3DXIFF_DDS };
     if ( FAILED(D3DXGetImageInfoFromFileInMemory(pRecord->abyImage, pRecord->GetImageSize(), &info)) )

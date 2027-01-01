@@ -3,6 +3,7 @@
 #include "CTextureLoadingManager.h"
 #include "BSLib/BSDebug.h"   // BSDebugOutput (0x49D640)
 #include "CTextureRuntime.h"
+#include "SDDJRecord.h"
 #include "STextureLoadRequest.h"
 #include "GFXFileManager/FileManager.h"   // IFileManager
 #include <d3dx9.h>                         // D3DXIMAGE_INFO + the texture-from-memory creators
@@ -338,7 +339,9 @@ BYTE* CTextureLoadingManager::EnsureScratchCapacity(size_t n)
         if (m_pScratchBuffer)
             free(m_pScratchBuffer);
         m_pScratchBuffer   = (BYTE*)malloc(n);   // ::operator new -> malloc in this CRT
-        m_nScratchCapacity = n;
+        m_nScratchCapacity = 0;
+        if (m_pScratchBuffer)
+            m_nScratchCapacity = n;
     }
     return m_pScratchBuffer;
 }
@@ -351,13 +354,25 @@ GfxTexture* CTextureLoadingManager::CreateTextureFromDDJStream(GfxDevice* pDev, 
 
     DWORD dwSize = 0;
     DWORD dwRead = 0;
-    pFM->Read(hFile, &dwSize, 4, &dwRead);                 // slot 18: total record size (incl. this field)
+    if (!pFM->Read(hFile, &dwSize, 4, &dwRead) || dwRead != 4
+        || dwSize <= SDDJRecord::HEADER_SIZE || dwSize > 0x7fffffffu)
+        return NULL;
     BYTE* pBuf = EnsureScratchCapacity(dwSize);
-    pFM->Read(hFile, pBuf + 4, dwSize - 4, &dwRead);
+    if (!pBuf)
+        return NULL;
+    SDDJRecord* pRecord = reinterpret_cast<SDDJRecord*>(pBuf);
+    const DWORD dwBody = dwSize - (DWORD)sizeof(pRecord->nSize);
+    if (!pFM->Read(hFile, &pRecord->dwResourceType, dwBody, &dwRead)
+        || dwRead < (DWORD)sizeof(pRecord->dwResourceType))
+        return NULL;
+    // Some shipped packs overstate nSize; record the bytes actually read so GetImageSize bounds the DDS.
+    pRecord->nSize = (LONG)(dwRead + (DWORD)sizeof(pRecord->nSize));
+    const UINT nLen = pRecord->GetImageSize();
+    if (nLen == 0)
+        return NULL;
 
-    DWORD dwType = *(DWORD*)(pBuf + 4);                    // D3DRESOURCETYPE tag
-    BYTE* pData  = pBuf + 8;                               // image bytes after the size + type dwords
-    UINT  nLen   = (UINT)(dwSize - 8);
+    DWORD dwType = pRecord->dwResourceType;                // D3DRESOURCETYPE tag
+    BYTE* pData  = pRecord->abyImage;                      // image bytes after the size + type dwords
 
     D3DXIMAGE_INFO info = { 0, 0, 0, 1, D3DFMT_DXT1, D3DRTYPE_TEXTURE, D3DXIFF_DDS };
     if (FAILED(D3DXGetImageInfoFromFileInMemory(pData, nLen, &info)))
