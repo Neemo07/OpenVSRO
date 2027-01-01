@@ -1224,6 +1224,59 @@ throughout.
   client restored to `DF286212...`. Clean dx9 build hash `BFF07D9B...`
   completed all route markers (dx9 does not write the dx11 frame CSV) and
   restored the same backup hash.
+- **Profiling round 23 (static buffer copies; temporary dx11-only
+  `Dx11BufProf.h` and logging in `CD3D11Buffer.cpp/.h`, removed before
+  the code commit):** same route, recording static `CD3D11Buffer` create
+  (`C`, malloc), release (`R`, free), static lock-to-unlock fill (`L`)
+  and `Realize` (`U`). Two alternating baseline/candidate pairs:
+  baseline profile builds `294E0320...` (`buf23_b1`, `buf23_b2`) vs
+  candidate `1E13F400...` (`buf23_c1`, `buf23_c2`); all events ran on one
+  thread in each process. Baseline `C` 32.391 / 30.911 ms for 166.87 /
+  167.25 MB (20,275 / 20,281 calls), `R` 26.437 / 25.920 ms for 134.73 /
+  135.52 MB (15,152 / 15,219), `L` 68.023 / 63.687 ms for 175.91 /
+  176.24 MB (21,654 / 21,627), `U` 323.073 / 327.759 ms. Lengths were
+  dominated by 6,936-byte blocks (6,987 calls / 48.46 MB / 11.191 ms):
+  the terrain grid copies. The length distribution showed repeated
+  recycling of 256-byte-rounded classes; a 64 KiB maximum block and
+  32 MiB cache bound was chosen from the baseline trace.
+- **Optimization `0ebe01d5` (dx11 only):** static system-memory copies
+  are recycled through 256-byte classes from 256 B to 64 KiB (256
+  classes), LIFO free lists protected by a small Interlocked spin lock,
+  with total cached bytes capped at 32 MiB; larger blocks and excess
+  frees stay on `malloc`/`free`. The existing zero-fill and whole-buffer
+  rules still run for every new buffer, so a recycled copy never leaks
+  old bytes; dynamic buffers and dx9 are unchanged. `D3D11StateTest`
+  gained `CheckStaticPoolReuse`, which fills a 64-byte buffer with
+  `0xa5`, releases it, reuses the class for a 32-byte buffer and checks
+  that a partial first write zeroes the rest.
+- **Buffer timing after (same temporary logging, two alternating
+  pairs):** `C` total 32.391 / 30.911 -> 18.706 / 18.508 ms (mean 31.651
+  -> 18.607, -13.044, -41.2%); candidate hits 12,841 / 12,870 of 20,176 /
+  20,274 creates (63.6% / 63.5%), with misses allocating 79.51 / 79.63 MB
+  (16.754 / 16.649 ms) of 166.45 / 166.70 MB requested and all hits
+  costing 1.953 / 1.859 ms total. `R` total 26.437 / 25.920 -> 6.618 /
+  7.623 ms (mean 26.179 -> 7.121, -19.058, -72.8%); 14,628 / 14,657
+  releases were
+  cached and 507 / 507 went to `free`. `L` fill 68.023 / 63.687 ->
+  60.881 / 61.388 ms (mean 65.855 -> 61.135, -4.720, -7.2%) over nearly
+  equal bytes (176.08 -> 175.08 MB mean), consistent with warm recycled
+  pages; `U` Realize 325.416 -> 323.313 ms mean was unchanged within run
+  variance. Combined `C` + `R` + `L` mean 123.685 -> 86.862 ms (-36.823,
+  -29.8%). Route counts vary slightly between runs. Overall frame CSV
+  was not used for a steady-frame claim.
+- **Unit tests:** clean dx11 build after removing the temporary logging:
+  `D3D11RendererTest`, `D3D11StateTest` and `D3D11EffectsTest` all exited
+  0 (EffectsTest 26 cases, 0 failures); StateTest passed the new reuse
+  case.
+- **In-world check (final build, clean dx11 hash `B145D6FE...`):** dx11
+  visual route `round23vis3` (spawn, Jangan with move, Lake Forest with
+  move; 10 shots) all gold 707, no `dx11_shader_errors.log`; an earlier
+  `round23vis` run had one known intermittent world-only GDI capture
+  frame (`town_pos` gold 0) and was not counted. Installed client
+  restored to `DF286212...`. Clean dx9 build hash `BFF07D9B...` (no
+  work to do; renderer and test files are dx11-only) completed all route
+  markers (dx9 does not write the dx11 frame CSV) and restored the same
+  backup hash.
 - **Next Phase 2 targets (measured, not yet done):** route DDS path is now
   `CreateFromDDS` 639.64 ms / 2,447 calls (create 297.07 incl. 1,572 direct
   uploads, 875 GPU-mip top-level uploads 169.78 ms / 250,937,344 bytes, DXT
@@ -1249,9 +1302,11 @@ throughout.
   ~3.5 ms `.d` and ~18-20 ms `o`, page-fault dominated), `idx` 7.10 ms,
   skinned conversion and weighted remap still
   on the old path and the round-20 skinned loop 1.53 ms / 22,795 verts
-  with weighted remap 2.27 ms / 30 calls; static-buffer allocation
-  remaining `malloc` 21.26 ms / 16,538 buffers (147.9 MB) in region
-  preparation; `PrepareRegionArea` non-texture work (block reads, mesh
+  with weighted remap 2.27 ms / 30 calls; static-buffer copies now
+  recycle small blocks (`0ebe01d5`: `C` + `R` + `L` mean 123.69 -> 86.86
+  ms on the round-23 route; 7,335-7,404 / 507 new allocations and
+  uncached frees per run remain, cache capped at 32 MB);
+  `PrepareRegionArea` non-texture work (block reads, mesh
   reads, terrain atlas fill); shared `GFXFileManager.dll` read path
   (loading screens ~31-38 ms read each; needs approval);
   `SDDJRecord::nSize` correctness; cell rasterize/acquire (~15 ms),
