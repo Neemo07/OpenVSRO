@@ -1524,6 +1524,47 @@ throughout.
     (items max ID 27, pool 27 rows, `_LatestItemSerial` 202, COS rows
     cleared, inventory/avatar slots restored) was checked. Temporary
     instrumentation was removed and the test item-2159 dump deleted.
+- **Fix `5b89a30c` (shared GFXFileManager.dll key 4):**
+  `a65517d7`'s `ReadCoalesced` read uncached runs straight into the
+  caller's buffer without inserting those pages into `m_cache`, so
+  later small reads missed pages `ReadRaw` would have cached. Temporary
+  aggregate read instrumentation on the same warm route (cold first
+  runs discarded, baseline/fix runs interleaved, removed before the
+  code commit) measured small-read page misses 30,917-31,035 with
+  `ReadRaw` (`nofast2`/`nofast3`) versus 36,102-36,137 with the
+  unpatched coalesced path (`old3`/`old4`), +5,067 to +5,102, with
+  `Data.pk2` small-read misses 7,314-7,397 -> 11,817-11,873 and time
+  72.1-75.2 -> 110.9-112.4 ms; total small-read time 325.1-326.5 ->
+  376.5-395.4 ms, while coalesced bulk reads were 293.4-294.7 ms
+  versus 894.7-922.0 ms for `ReadRaw`. The fix copies each full
+  uncached page run with one `ReadFile` straight into the buffer and
+  then inserts those pages into `m_cache` in order, and loads an
+  uncached partial boundary page whole (4 KB) into `m_cache` before
+  copying the requested slice, matching `ReadRaw`'s cached pages and
+  LRU order. A 32 KB scratch-chunk variant also restored cache parity
+  (small misses 30,955-31,058) but measured 498.7-534.5 ms bulk
+  against 471.6-475.7 ms for the direct version, so it was dropped.
+  With the fix (`fastfix1`/`fastfix2`) small-read misses were
+  30,973-30,979 and small-read time 336.0-345.9 ms; bulk reads were
+  471.6-475.7 ms, keeping the combined small + coalesced time at
+  811.7-817.5 ms versus 1,221.2-1,247.1 ms baseline and 669.9-690.1 ms
+  for the regression version.
+- **Unit tests:** clean dx11 build after removing the temporary
+  instrumentation: `D3D11RendererTest`, `D3D11StateTest` and
+  `D3D11EffectsTest` all exited 0 (EffectsTest 26 cases, 0 failures);
+  `git diff --check` and `check_reinvention.py` clean.
+- **In-world check:** clean dx11 build `78D6602F...` and rebuilt
+  `GFXFileManager.dll` `8D122CA2...` route `round25cachefix_dx11d`
+  visited spawn Jangan, Hotan, Constantinople, Samarkand, Niya Remains,
+  Lake Forest pavilion and back to Jangan; all route markers and final
+  captures gold 707 (one Samarkand capture caught a transient loading
+  frame, gold 0, and was retaken to gold 707), `/GetCurPos` captures
+  taken at each stop, with no new dump and no `dx11_shader_errors.log`.
+  Clean dx9
+  build `1E7309CE...` and rebuilt DLL `78E71287...` route
+  `round25cachefix_dx9` repeated the same stops with all captures gold
+  707 and no retries. Installed client restored and hash-checked after
+  both routes: exe `DF286212...`, DLL `1097CE40...`.
 - **Next Phase 2 targets (measured, not yet done):** route DDS path
   round-19 split was `CreateFromDDS` 639.64 ms / 2,447 calls (create
   297.07 incl. 1,572 direct uploads, 875 GPU-mip top-level uploads
@@ -1559,8 +1600,8 @@ throughout.
   uncached frees per run remain, cache capped at 32 MB);
   `PrepareRegionArea` non-texture work (block reads, mesh
   reads, terrain atlas fill); round-25 `a65517d7` cut shared DLL bulk
-  reads on the route (body reads -272 ms) with a small-read cache
-  regression (+17 ms header); cell
+  reads on the route (body reads -272 ms), `5b89a30c` fixed its
+  small-read cache regression (+17 ms header); cell
   rasterize/acquire (~15 ms),
   steady render 3D ~46 ms and 2D ~13 ms per frame.
 
