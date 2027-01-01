@@ -1645,6 +1645,34 @@ throughout.
   captures gold 707 and no retries, no new dump. Installed client
   restored and verified after both routes: exe `DF286212...`, DLL
   `1097CE40...`; temporary DB backup tables restored and dropped.
+- **Optimization (skip dx11 D3DX image info):** both DDJ loaders
+  (`DDJTexture.cpp` main thread, `CTextureLoadingManager.cpp` worker)
+  called `D3DXGetImageInfoFromFileInMemory` before the dx11
+  `CD3D11Texture::CreateFromDDS` path even though its
+  `D3DXIMAGE_INFO` was used only by the dx9 creators and the failure
+  diagnostic. On dx11 the `<d3dx9.h>` include and the whole D3DX
+  info/create branch are now compiled out, and `CreateFromDDS`
+  validates the header directly; the worker still logs
+  `DDJCreateTextureHForMThread Error` when creation fails. The dx9
+  branch is unchanged. The earlier fixed-route profile `ddsprof1`
+  attributed 48.722 ms to the main-thread `D3DXGetImageInfoFromFileInMemory`
+  phase over 8,792 calls (plus about 0.5 ms at the same per-call rate
+  over 100 worker calls). A repeat route with temporary dx11-only
+  instrumentation (removed before commit) recorded 8,763 main STR
+  calls and 96 worker calls, all successful, with `d3dx=0` on every
+  main call (the call counts differ slightly from the earlier run by
+  route timing). Clean build standalone tests: `D3D11RendererTest`,
+  `D3D11StateTest` and `D3D11EffectsTest` all exited 0 (EffectsTest
+  26/26); `git diff --check` and `check_reinvention.py` clean. Clean
+  dx11 build `98F4873F...` and DLL `8D122CA2...` route `d3dxvdx11`
+  visited spawn Jangan, Hotan, Constantinople, Samarkand, Niya Remains,
+  Lake Forest pavilion and back to Jangan; all captures gold 707 (one
+  transient `jangan_return_pos` capture retried from 0 to 707), no new
+  dump and no `dx11_shader_errors.log`. Clean dx9 build `3106A17E...`
+  and DLL `78E71287...` route `d3dxvdx9` completed the same stops with
+  all captures gold 707 and no retries, no new dump. Installed client
+  restored and verified after both routes: exe `DF286212...`, DLL
+  `1097CE40...`; temporary DB backup tables restored and dropped.
 - **Next Phase 2 targets (measured, not yet done):** route DDS path
   round-19 split was `CreateFromDDS` 639.64 ms / 2,447 calls (create
   297.07 incl. 1,572 direct uploads, 875 GPU-mip top-level uploads
