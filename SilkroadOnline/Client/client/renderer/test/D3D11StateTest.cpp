@@ -695,6 +695,71 @@ static void CheckTextures(CD3D11StateMgr& states)
         rgb->Release();
     }
 
+    // An 8-bit palettized (P8) DDS expands through its RGBA palette to X8R8G8B8; stored mips
+    // decode with the same palette and the palette alpha byte is ignored, as D3DX does.
+    DWORD p8[32 + 256 + 16 + 4] = {};
+    p8[0] = 0x20534444; p8[1] = 124; p8[3] = 4; p8[4] = 4;
+    p8[7] = 2;
+    p8[1 + 19] = 0x20;                       // DDPF_PALETTEINDEXED8
+    p8[1 + 21] = 8;
+    BYTE* p8Palette = reinterpret_cast<BYTE*>(p8 + 32);
+    const BYTE p8Entries[3][4] = {
+        { 0x10, 0x20, 0x30, 0x40 }, { 0x50, 0x60, 0x70, 0x80 }, { 0x90, 0xa0, 0xb0, 0xc0 }
+    };
+    for (int i = 0; i < 3; ++i)
+        memcpy(p8Palette + i * 4, p8Entries[i], 4);
+    BYTE* p8Top = p8Palette + 256 * 4;
+    for (int i = 0; i < 16; ++i)
+        p8Top[i] = static_cast<BYTE>(i == 0 ? 2 : 0);
+    BYTE* p8Mip = p8Top + 16;
+    for (int i = 0; i < 4; ++i)
+        p8Mip[i] = 1;
+    CD3D11Texture* p8Tex = CD3D11Texture::CreateFromDDS(g_device, p8, sizeof(p8));
+    CHECK(p8Tex != NULL && p8Tex->Format() == D3DFMT_X8R8G8B8);
+    if (p8Tex)
+    {
+        p8Tex->Resource()->GetDesc(&desc);
+        CHECK(desc.MipLevels == 2);
+        D3DLOCKED_RECT locked;
+        CHECK(SUCCEEDED(p8Tex->Lock(&locked, NULL)));
+        const DWORD* row = reinterpret_cast<const DWORD*>(locked.pBits);
+        CHECK(row[0] == 0xff90a0b0);
+        CHECK(row[1] == 0xff102030);
+        CHECK(SUCCEEDED(p8Tex->Unlock()));
+        states.ResetStates();
+        states.SetTexture(0, p8Tex);
+        states.SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
+        const float noBias = 0.0f;
+        states.SetSamplerState(0, D3DSAMP_MIPMAPLODBIAS, *reinterpret_cast<const DWORD*>(&noBias));
+        Fill(states, 0xffffffff, true);
+        CHECK_PIXEL(32, 32, 0x102030);
+        states.SetSamplerState(0, D3DSAMP_MIPMAPLODBIAS, *reinterpret_cast<const DWORD*>(&bias));
+        Fill(states, 0xffffffff, true);
+        CHECK_PIXEL(32, 32, 0x506070);
+        states.SetTexture(0, NULL);
+        p8Tex->Release();
+    }
+    CHECK(CD3D11Texture::CreateFromDDS(g_device, p8, 128 + 1024 - 1) == NULL);
+    CHECK(CD3D11Texture::CreateFromDDS(g_device, p8, 128 + 1024 + 16 + 3) == NULL);
+
+    // A single-level P8 image with fullMipChain becomes X8R8G8B8 and generates the chain without
+    // the immediate context (the worker loader path).
+    p8[7] = 1;
+    CD3D11Texture* p8Chain = CD3D11Texture::CreateFromDDS(g_device, p8, 128 + 1024 + 16, true, false);
+    CHECK(p8Chain != NULL && p8Chain->Format() == D3DFMT_X8R8G8B8);
+    CHECK(p8Chain && p8Chain->GetLevelCount() == 3);
+    if (p8Chain)
+    {
+        states.ResetStates();
+        states.SetTexture(0, p8Chain);
+        states.SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
+        states.SetSamplerState(0, D3DSAMP_MIPMAPLODBIAS, *reinterpret_cast<const DWORD*>(&bias));
+        Fill(states, 0xffffffff, true);
+        CHECK_PIXEL(32, 32, 0x182838);
+        states.SetTexture(0, NULL);
+        p8Chain->Release();
+    }
+
     file[1 + 27] = 0x200 | 0xfc00;          // cube map
     CD3D11Texture* cube = CD3D11Texture::CreateFromDDS(g_device, file, 128 + 6 * 16);
     CHECK(cube != NULL && !cube->Is2D());

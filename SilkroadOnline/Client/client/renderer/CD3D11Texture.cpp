@@ -46,6 +46,7 @@ namespace
     const DWORD DDS_MAGIC = 0x20534444;             // "DDS "
     const DWORD DDPF_ALPHA_PIXELS = 0x1;
     const DWORD DDPF_FOURCC_FLAG = 0x4;
+    const DWORD DDPF_PALETTEINDEXED8_FLAG = 0x20;
     const DWORD DDPF_RGB_FLAG = 0x40;
     const DWORD DDPF_BUMPDUDV = 0x80000;
     const DWORD DDS_CUBE = 0x200;
@@ -582,8 +583,16 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
 
     D3DFORMAT format = D3DFMT_UNKNOWN;
     UINT convertBytes = 0;          // source bytes per texel when it has to be converted
+    bool palettized = false;
     if (flags & DDPF_FOURCC_FLAG)
         format = static_cast<D3DFORMAT>(header[DDS_PF_FOURCC]);
+    else if ((flags & DDPF_PALETTEINDEXED8_FLAG) && bits == 8)
+    {
+        // D3DX expands an 8-bit palette image to X8R8G8B8, ignoring the palette alpha byte.
+        format = D3DFMT_X8R8G8B8;
+        convertBytes = 1;
+        palettized = true;
+    }
     else if ((flags & DDPF_BUMPDUDV) && bits == 16)
         format = D3DFMT_V8U8;
     else if (flags & DDPF_RGB_FLAG)
@@ -606,8 +615,19 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
     if (!MapFormat(format, &dxgi, &blockSide, &blockBytes))
         return NULL;
 
-    const BYTE* source = static_cast<const BYTE*>(data) + headerBytes;
-    size_t left = size - headerBytes;
+    const size_t paletteBytes = palettized ? 256 * 4 : 0;
+    if (size - headerBytes < paletteBytes)
+        return NULL;
+    DWORD palette[256];
+    if (palettized)
+    {
+        const BYTE* entry = static_cast<const BYTE*>(data) + headerBytes;
+        for (UINT i = 0; i < 256; ++i, entry += 4)
+            palette[i] = 0xff000000u | (static_cast<DWORD>(entry[0]) << 16) |
+                         (static_cast<DWORD>(entry[1]) << 8) | entry[2];
+    }
+    const BYTE* source = static_cast<const BYTE*>(data) + headerBytes + paletteBytes;
+    size_t left = size - headerBytes - paletteBytes;
     // D3DX completes a DXT chain by decoding and compressing again; here the texture becomes
     // A8R8G8B8 instead.
     std::vector<DWORD> decoded;
@@ -628,9 +648,14 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
         else
         {
             const UINT bytes = convertBytes ? convertBytes : blockBytes;
-            if (!(flags & DDPF_RGB_FLAG) || texels.size() * bytes > left)
+            if ((!palettized && !(flags & DDPF_RGB_FLAG)) || texels.size() * bytes > left)
                 return NULL;
-            if (bytes != 2 || !Convert16Bit(source, texels.size(), r, g, b, a, &texels[0]))
+            if (palettized)
+            {
+                for (size_t i = 0; i < texels.size(); ++i)
+                    texels[i] = palette[source[i]];
+            }
+            else if (bytes != 2 || !Convert16Bit(source, texels.size(), r, g, b, a, &texels[0]))
             {
                 const BYTE* from = source;
                 for (size_t i = 0; i < texels.size(); ++i, from += bytes)
@@ -649,6 +674,7 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
         height = high;
         fullChain = ChainLength(wide > high ? wide : high);
         convertBytes = 0;
+        palettized = false;
         source = reinterpret_cast<const BYTE*>(&decoded[0]);
         left = decoded.size() * 4;
         fileLevels = 1;
@@ -790,7 +816,12 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
                         good = false;
                         break;
                     }
-                    if (convertBytes != 2 || !Convert16Bit(source, texels, r, g, b, a, made))
+                    if (palettized)
+                    {
+                        for (size_t i = 0; i < texels; ++i)
+                            made[i] = palette[source[i]];
+                    }
+                    else if (convertBytes != 2 || !Convert16Bit(source, texels, r, g, b, a, made))
                     {
                         const BYTE* from = source;
                         for (size_t i = 0; i < texels; ++i, from += convertBytes)
