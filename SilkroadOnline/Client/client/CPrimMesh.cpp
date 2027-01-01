@@ -216,6 +216,48 @@ void CPrimMesh::ClearElements()
 // .bms load chain
 // ------------------------------------------------------------------------------------------------
 
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+namespace
+{
+    // A full vertex read overwrites the whole vector, so skip the resize(count, fill) prefill; on a
+    // short read restore exactly the bytes that prefill supplied (only elements appended by this
+    // call; existing elements kept their previous bytes).
+    template <class TVertex>
+    void FillShortVertexReadTail(typename LVector<TVertex>::Type& vec, size_t oldCount, UINT nRead)
+    {
+        if (vec.empty())
+            return;
+        const size_t nSize = sizeof(TVertex);
+        const size_t nBytes = nSize * vec.size();
+        if ((size_t)nRead >= nBytes)
+            return;
+
+        const size_t nOld = oldCount < vec.size() ? oldCount : vec.size();
+        size_t nStart = nRead;
+        if (nStart < nOld * nSize)
+            nStart = nOld * nSize;
+        if (nStart >= nBytes)
+            return;
+
+        TVertex fill;
+        memset(&fill, 0, sizeof(fill));
+        fill.collapseParent = -1;
+        fill.collapseTris = 0;
+
+        BYTE* pBase = (BYTE*)&vec[0];
+        size_t nElem = nStart / nSize;
+        const size_t nOffset = nStart % nSize;
+        if (nOffset)
+        {
+            memcpy(pBase + nStart, (const BYTE*)&fill + nOffset, nSize - nOffset);
+            ++nElem;
+        }
+        for (; nElem < vec.size(); ++nElem)
+            memcpy(pBase + nElem * nSize, &fill, nSize);
+    }
+}
+#endif
+
 // 0xC1BB20. Exact stream order; every read is the refill-aware CJArchiveFm::ReadValue / Read. The
 // original receives the geometry block S (this+0x3C) in ECX; the members are flat here.
 void CPrimMesh::ReadMeshData(CJArchiveFm& ar)
@@ -231,6 +273,15 @@ void CPrimMesh::ReadMeshData(CJArchiveFm& ar)
     // 7. vertices, by format.
     if (m_dwVertexFlags & 0x400)
     {
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+        const size_t oldSize = m_vec52.size();
+        m_vec52.reserve(vertexCount);
+        m_vec52.resize(vertexCount);
+        UINT nRead = 0;
+        if (vertexCount > 0)
+            nRead = ar.ReadRaw(&m_vec52[0], 52 * vertexCount);
+        FillShortVertexReadTail<Elem52>(m_vec52, oldSize, nRead);
+#else
         Elem52 fill;
         memset(&fill, 0, sizeof(fill));
         fill.collapseParent = -1;
@@ -239,6 +290,7 @@ void CPrimMesh::ReadMeshData(CJArchiveFm& ar)
         m_vec52.resize(vertexCount, fill);
         if (vertexCount > 0)
             ar.ReadRaw(&m_vec52[0], 52 * vertexCount);
+#endif
         ar.ReadString(m_str3);   // skinned vertex-buffer resource name
     }
     else if (m_dwVertexFlags & 0x800)
@@ -252,6 +304,15 @@ void CPrimMesh::ReadMeshData(CJArchiveFm& ar)
     }
     else
     {
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+        const size_t oldSize = m_vec44.size();
+        m_vec44.reserve(vertexCount);
+        m_vec44.resize(vertexCount);
+        UINT nRead = 0;
+        if (vertexCount > 0)
+            nRead = ar.ReadRaw(&m_vec44[0], 44 * vertexCount);
+        FillShortVertexReadTail<Elem44>(m_vec44, oldSize, nRead);
+#else
         Elem44 fill;
         memset(&fill, 0, sizeof(fill));
         fill.collapseParent = -1;
@@ -260,6 +321,7 @@ void CPrimMesh::ReadMeshData(CJArchiveFm& ar)
         m_vec44.resize(vertexCount, fill);
         if (vertexCount > 0)
             ar.ReadRaw(&m_vec44[0], 44 * vertexCount);
+#endif
     }
 
     // 8. bone names + per-vertex skin influences (present only when the file has bone names; the skin
