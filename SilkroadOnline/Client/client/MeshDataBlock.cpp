@@ -6,7 +6,6 @@
 #include "BSLib/BSDebug.h"        // BSAssertDialog (0x49E490)
 #include <intrin.h>               // __debugbreak
 #ifdef OPENVSRO_CLIENT_RENDERER_DX11
-#include <string.h>               // memcpy
 static_assert(sizeof(MeshDataBlock::MeshVertex) == offsetof(CPrimMesh::Elem44, field32),
               "MeshVertex matches the leading fields of Elem44");
 #endif
@@ -71,6 +70,9 @@ namespace
 MeshDataBlock::MeshDataBlock()
     : m_nKind(0)
     , m_nBaseVertex(0)
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+    , m_nDirectVertexCount(0)
+#endif
 {
 }
 
@@ -89,6 +91,9 @@ void MeshDataBlock::Clear()
     m_vecMeshVertices.clear();
     m_vecLightmapVertices.clear();
     m_vecSkinnedVertices.clear();
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+    m_nDirectVertexCount = 0;
+#endif
 }
 
 // 0xBD3350
@@ -340,18 +345,8 @@ int MeshDataBlock::ConvertMeshVerticesAndPalette(CRTBranch* pBranch, CPrimMesh* 
     else if (nKind == KIND_MESH)
     {
 #ifdef OPENVSRO_CLIENT_RENDERER_DX11
-        LVector<MeshVertex>::Type& vertices = m_vecMeshVertices;
-        const size_t nAdd = pMesh->m_vec44.size();
-        ReserveForAppend<MeshVertex>(vertices, nAdd);
-        const size_t nOld = vertices.size();
-        if (nAdd)
-        {
-            vertices.resize(nOld + nAdd);
-            MeshVertex* pOut = vertices.data() + nOld;
-            const CPrimMesh::Elem44* pSrc = pMesh->m_vec44.data();
-            for (size_t i = 0; i < nAdd; ++i, ++pOut, ++pSrc)
-                memcpy(pOut, pSrc, sizeof(MeshVertex));
-        }
+        // Unskinned non-LOD vertices are copied straight from the source mesh to the vertex buffer.
+        m_nDirectVertexCount += static_cast<int>(pMesh->m_vec44.size());
 #else
         for (LVector<CPrimMesh::Elem44>::Type::const_iterator it = pMesh->m_vec44.begin();
              it != pMesh->m_vec44.end(); ++it)

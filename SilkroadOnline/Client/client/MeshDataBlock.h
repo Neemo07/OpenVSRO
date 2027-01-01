@@ -85,7 +85,12 @@ public:
     {
         switch (m_nKind)
         {
-        case KIND_MESH:     return static_cast<int>(m_vecMeshVertices.size());
+        case KIND_MESH:
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+            return static_cast<int>(m_vecMeshVertices.size()) + m_nDirectVertexCount;
+#else
+            return static_cast<int>(m_vecMeshVertices.size());
+#endif
         case KIND_SKINNED:  return static_cast<int>(m_vecSkinnedVertices.size());
         case KIND_LIGHTMAP: return static_cast<int>(m_vecLightmapVertices.size());
         }
@@ -151,6 +156,10 @@ public:
     LVector<BonePaletteEntry>::Type  m_vecBonePalette;      // +0x44 the bones the block's vertices index
     int                              m_nBaseVertex;         // +0x54 ctor = 0: the block's first vertex in
                                                             //       the resource's vertex buffer
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+    int                              m_nDirectVertexCount;  // unskinned non-LOD mesh vertices copied
+                                                            // straight from the source mesh to the VB
+#endif
 };
 
 static_assert(sizeof(MeshDataBlock::MeshVertex) == 32, "the vertex format");
