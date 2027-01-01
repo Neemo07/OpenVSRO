@@ -8,6 +8,9 @@
 #endif
 #include "CDDJMem.h"
 #include "SDDJRecord.h"
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+#include "DDJPayloadCache.h"
+#endif
 
 BYTE* g_pDDJScratchBuffer    = NULL;   // 0x0110F5F4
 int   g_nDDJScratchBufferSize = 0;     // 0x0110F5F8
@@ -102,6 +105,19 @@ GfxTexture* CreateTextureFromDDJStream(GfxDevice* pDevice, IFileManager* pFM, HA
 GfxTexture* LoadJmxDdjTextureFromFileSystem(GfxDevice* pDevice, IFileManager* pFM,
                                                    const LString& strPath, BOOL bFlag)
 {
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+    {
+        size_t nRecordSize = 0;
+        const size_t nCapacity = g_nDDJScratchBufferSize > 0 ? (size_t)g_nDDJScratchBufferSize : 0;
+        if ( GetDDJPayloadCache().Copy(pFM, strPath.c_str(), 0, g_pDDJScratchBuffer, nCapacity,
+                                       &nRecordSize) )
+        {
+            SDDJRecord* pRecord = reinterpret_cast<SDDJRecord*>(g_pDDJScratchBuffer);
+            return CD3D11Texture::CreateFromDDS(pDevice, pRecord->abyImage,
+                                                pRecord->GetImageSize(), bFlag != FALSE);
+        }
+    }
+#endif
     HANDLE hFile = pFM->Open(strPath.c_str(), GENERIC_READ, 0);
     if ( hFile == INVALID_HANDLE_VALUE )
         return NULL;
@@ -117,5 +133,15 @@ GfxTexture* LoadJmxDdjTextureFromFileSystem(GfxDevice* pDevice, IFileManager* pF
     }
     GfxTexture* pTexture = CreateTextureFromDDJStream(pDevice, pFM, hFile, bFlag);
     pFM->Close(hFile);
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+    if ( pTexture && g_pDDJScratchBuffer )
+    {
+        SDDJRecord* pRecord = reinterpret_cast<SDDJRecord*>(g_pDDJScratchBuffer);
+        const LONG nRecordSize = pRecord->nSize;
+        if ( nRecordSize > (LONG)SDDJRecord::HEADER_SIZE
+             && nRecordSize <= g_nDDJScratchBufferSize )
+            GetDDJPayloadCache().Insert(pFM, strPath.c_str(), 0, pRecord, (size_t)nRecordSize);
+    }
+#endif
     return pTexture;
 }

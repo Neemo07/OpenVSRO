@@ -801,6 +801,8 @@ def describe(b, o):
                     'SilkroadOnline\\Client\\client\\renderer\\CD3D11VertexShader.cpp',
                     'SilkroadOnline\\Client\\client\\renderer\\GfxDevice.cpp']
                    if renderer == 'dx11' else [])
+    if renderer == 'dx11':
+        CL_RENDERER += ['SilkroadOnline\\Client\\client\\DDJPayloadCache.cpp']
     if o.CLIENT_LOOSE_OVERRIDE is not None:
         CL_RENDERER += ['SilkroadOnline\\Client\\client\\CFileManagerOverride.cpp']
     CL_OBJS = cc(CLIENT) + cc(CL_RENDERER) + ogg(CL_OGG) + vorbis(CL_VORBIS) + jpeg(CL_JPEG)

@@ -10,6 +10,9 @@
 #include <d3dx9.h>                         // D3DXIMAGE_INFO + the texture-from-memory creators
 #endif
 #include <stdlib.h>                        // malloc / free (operator new maps to malloc in this CRT)
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+#include "DDJPayloadCache.h"
+#endif
 
 // Assert / log helpers (static-linked in the exe).
 
@@ -424,6 +427,24 @@ GfxTexture* CTextureLoadingManager::CreateTextureFromDDJStream(GfxDevice* pDev, 
 // 0xB88420
 GfxTexture* CTextureLoadingManager::OpenAndCreateRuntimeTexture(GfxDevice* pDev, STextureLoadRequest* pReq)
 {
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+    {
+        CDDJPayloadCache& cache = GetDDJPayloadCache();
+        size_t nRecordSize = 0;
+        BYTE* pCached = EnsureScratchCapacity(cache.MaxEntryBytes());
+        if (pCached && cache.Copy(pReq->pFileManager, pReq->strPath.c_str(), pReq->dwOffset,
+                                  pCached, m_nScratchCapacity, &nRecordSize))
+        {
+            SDDJRecord* pRecord = reinterpret_cast<SDDJRecord*>(pCached);
+            GfxTexture* pTex = CD3D11Texture::CreateFromDDS(pDev, pRecord->abyImage,
+                                                            pRecord->GetImageSize(),
+                                                            pReq->bFlag != FALSE, false);
+            if (pTex)
+                pTex->SetLOD((DWORD)pReq->nLOD);
+            return pTex;
+        }
+    }
+#endif
     HANDLE hFile = pReq->pFileManager->Open(pReq->strPath.c_str(), 0x80000000 /*GENERIC_READ*/, 0); // slot 11
     if (hFile == INVALID_HANDLE_VALUE)
         return NULL;
@@ -450,5 +471,15 @@ GfxTexture* CTextureLoadingManager::OpenAndCreateRuntimeTexture(GfxDevice* pDev,
     pReq->pFileManager->Close(hFile);   // slot 17
     if (pTex)
         pTex->SetLOD((DWORD)pReq->nLOD);
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+    if (pTex && m_pScratchBuffer)
+    {
+        SDDJRecord* pRecord = reinterpret_cast<SDDJRecord*>(m_pScratchBuffer);
+        const LONG nRecordSize = pRecord->nSize;
+        if (nRecordSize > (LONG)SDDJRecord::HEADER_SIZE && (size_t)nRecordSize <= m_nScratchCapacity)
+            GetDDJPayloadCache().Insert(pReq->pFileManager, pReq->strPath.c_str(), pReq->dwOffset,
+                                        pRecord, (size_t)nRecordSize);
+    }
+#endif
     return pTex;
 }
