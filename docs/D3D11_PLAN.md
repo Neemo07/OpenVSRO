@@ -1416,6 +1416,50 @@ throughout.
   `1097CE40...`, client restored `DF286212...`. Clean dx9 build
   `1C11422B...` completed all route markers (`check25fixdx9`, unchanged
   dx9 path, pavilion intact) and restored the same backup hash.
+- **Wider dx11 visual sweep and Niya Remains texture crash `094dc0a9`
+  (dx11 only):** pre-fix builds (`38B122CE...`, original installed DLL
+  `1097CE40...`) visited Jangan, Lake Forest, Donwhang, Hotan,
+  Constantinople, Samarkand, Qin-Shi Tomb entrance, Donwhang field and cave
+  interior, Asia Minor, Europe field, Central Asia, Karakoram ruins,
+  Taklamakan, Roc Mountain, Black Robber Den and Western China Ruins with
+  intact geometry and no `dx11_shader_errors.log`; Alexandria and
+  Alexandria Delta could not be validated because their regions bind
+  offline GameServer 2. At `/PosTo 128 104 1285 206 176` (Niya Remains)
+  dx11 exited and wrote `Dump\1V[2027-01-01 09-31-35]...dmp`. The dump was
+  the intentional null write in `AssertFailHandler` (`client.cpp:75`,
+  exception `0x1404fef8c`) after `ASSERT("prim\mtrl\bldg\ruins\taklamakan
+  des\remain etc\ruin_takla_destroyh03_04.ddj Loading Failed."), 125,
+  ResourceMgr.h`. That DDJ is 248 x 256 DXT1 with 9 stored mip levels;
+  `CPrimTexture::OnQueryName` validates device texture dimensions with
+  `ComputeMipLevels`, which rejects 248 as non-power-of-two. D3DX's default
+  dx9 load rounds it up to 256 x 256, while dx11 `CreateFromDDS` only
+  rounded single-level (`fileLevels == 1`) images and left the 9-level
+  texture at 248 x 256. The same teleport on clean dx9 `1C11422B...`
+  (`dx9niya`) succeeded (gold 707, intact Niya Remains buildings, no dump),
+  confirming a dx11 loader mismatch.
+- **Fix `094dc0a9`:** `CreateFromDDS` now rounds every non-power-of-two 2D
+  DDS loaded with `fullMipChain`, decodes and stretches the top level to the
+  next power of two and rebuilds the chain from it (`fileLevels = 1`),
+  matching D3DX's default load. `D3D11StateTest` adds a 5 x 5 two-level
+  DXT1 case checking 8 x 8 A8R8G8B8, 4 levels and the stretched corners.
+- **Unit tests:** clean dx11 build after the fix: `D3D11RendererTest`,
+  `D3D11StateTest` and `D3D11EffectsTest` all exited 0 (EffectsTest 26
+  cases, 0 failures); `git diff --check` clean.
+- **In-world check after fix:** clean dx11 build `6845B063...` route
+  `wide4fix` visited spawn Jangan, Asia Minor, Europe field, Central Asia,
+  Karakoram ruins, Taklamakan, Roc Mountain, Black Robber Den, Western
+  China Ruins, Niya Remains (`/PosTo 128 104 1285 206 176`), Bandits
+  Mountain Stronghold (`/PosTo 160 92 771 1390 966`), Lake Forest pavilion
+  and back to Jangan; every stop responded. Niya Remains rendered the same
+  intact ruins as dx9 (gold 707); Bandits stronghold (following shot), Lake
+  Forest pavilion and Jangan were intact, with no new dump and no
+  `dx11_shader_errors.log`. Some `_pos` captures and the Bandits first shot
+  caught terrain/sky before objects/UI appeared (the Black Robber Den
+  capture pair was terrain-only in this run; its full scene was verified
+  in `sweep_wide3`). Installed client restored `DF286212...` / DLL
+  `1097CE40...`. Clean dx9 build
+  unchanged `1C11422B...` route `dx9verify` (Lake pavilion, Niya Remains,
+  Jangan) completed all markers gold 707 and restored the same backup hash.
 - **Next Phase 2 targets (measured, not yet done):** route DDS path
   round-19 split was `CreateFromDDS` 639.64 ms / 2,447 calls (create
   297.07 incl. 1,572 direct uploads, 875 GPU-mip top-level uploads
