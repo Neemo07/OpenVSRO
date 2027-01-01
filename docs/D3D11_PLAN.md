@@ -1776,6 +1776,51 @@ throughout.
   restored and hash-checked after both routes: exe `DF286212...`, DLL
   `1097CE40...`; DB restored to baseline and temporary `_mh1bak_*`
   backup tables dropped (0 remaining).
+- **Optimization (dx11 vertex vector read):** the dx11
+  `CPrimMesh::ReadMeshData` 44- and 52-byte vertex branches prefilled the
+  whole vector with `resize(vertexCount, fill)` and then overwrote it with
+  `ar.ReadRaw`; full reads now use `resize(vertexCount)` and the new
+  dx11-only `FillShortVertexReadTail` restores the exact old fill bytes on
+  a short read (only bytes past the returned count, and only elements
+  appended by this call: the saved `oldCount` keeps existing-element bytes
+  identical to the old fill-on-grow behavior). The 44-byte branch still
+  runs the recovered `Elem44` constructor; the 80-byte branch and the dx9
+  branches are unchanged.
+- **Vertex read profiling (temporary dx11-only timers, removed before
+  commit):** earlier baseline `mesh_base2` measured 44-byte resize/fill
+  36.624 ms / 4,651 calls / 1,699,702 verts (reserve 12.403, read 60.067)
+  and 52-byte resize/fill 7.856 ms / 1,092 calls / 321,196 verts (3.704,
+  17.111). Three interleaved pairs (`vr_base1` / `vr_cand1`,
+  `vr_base2` / `vr_cand2`, `vr_base3` / `vr_cand3`; 44-byte 4,551-4,669
+  calls, 52-byte 1,125 calls / 325,985 verts each) measured 44-byte
+  resize/fill baseline 34.520-39.476 ms (mean 37.080) vs candidate
+  25.580-33.717 ms (mean 28.849), paired deltas -13.896 / -9.992 / -0.802
+  ms; 52-byte baseline 7.214-7.309 ms (mean 7.274) vs candidate
+  4.144-4.559 ms (mean 4.366), paired deltas -2.655 / -3.165 / -2.903 ms.
+  Combined resize/fill pairs were -18.691 / -13.184 / -2.801 ms (mean
+  60.816 -> 49.258 ms, -19.0%); combined fill alone mean 44.354 -> 33.216
+  ms (-25.1%). Read time varied with OS file-cache state (first baseline
+  read 126.884 + 74.714 ms cold vs 17.092 + 16.489 ms in candidate pair
+  2), so route totals were not a stable measure of this change. A
+  temporary equivalence probe (`vertex_read_equiv_probe.cpp`) compared
+  the old and new paths byte for byte over 4,509 cases (Elem44 2,250,
+  Elem52 2,259) with full and short reads at element boundaries, random
+  offsets and prior vector sizes 0/1/3/11/40; all passed and a no-tail
+  variant failed, confirming detection.
+- **Vertex read tests and clean routes:** after removing temporary
+  instrumentation, `D3D11RendererTest`, `D3D11StateTest` and
+  `D3D11EffectsTest` exited 0 (EffectsTest 26/26); `git diff --check` and
+  `check_reinvention.py` (changed file) clean. Clean dx11 build
+  `D92D947C...` with DLL `8D122CA2...` route `vr_clean_dx11` visited spawn
+  Jangan, Hotan, Constantinople, Samarkand, Niya Remains, Lake Forest
+  pavilion and back to Jangan; all 13 saved captures gold 707 (one
+  transient `niya_remains` HUD-readiness retry, both shots 707), no new
+  dump and no `dx11_shader_errors.log`. Clean dx9 build `81A1A496...`
+  with DLL `78E71287...` route `vr_clean_dx9` repeated the same stops with
+  all 13 captures gold 707 and no retries, no new dump. Installed client
+  restored and hash-checked after both routes: exe `DF286212...`, DLL
+  `1097CE40...`; DB restored to baseline and temporary `_mh1bak_*`
+  backup tables dropped (0 remaining).
 - **Next Phase 2 targets (measured, not yet done):** route DDS path
   round-19 split was `CreateFromDDS` 639.64 ms / 2,447 calls (create
   297.07 incl. 1,572 direct uploads, 875 GPU-mip top-level uploads
@@ -1791,12 +1836,9 @@ throughout.
   13.29 and `tFx` 7.79; on that route `963d14cf` cut `.d` conversion
   from mean 4.64 to 3.11 ms, leaving vertex-buffer fill 2.6-3.0, index
   buffers 0.8-1.0, batch free 0.8-0.9 and the `tFx` palette/modifier
-  initialization as the remaining parts of `.d` build); client-owned mesh work left:
-  vertex vector reserve+fill 34.16 ms (`vecRsrv` 9.30 + `rszV` 23.29 +
-  small fills; a temporary `resize(count)` probe measured `rszV` 23.29 ->
-  16.7-17.1 ms but was reverted because short-read fill values differed),
-  and `ensure` 135.63 ms / 466 on the
-  round-19 DDS path (remaining client-owned DDS cost after round 24);
+  initialization as the remaining parts of `.d` build); `ensure` 135.63
+  ms / 466 on the round-19 DDS path (remaining client-owned DDS cost after
+  round 24);
   `LoadCompoundArchive` `.d` loads (`545A` 162.83 ms /
   16); object `BuildRenderBuffers` remaining: plain `mesh` block-vector
   copy was removed on the direct path by `005416a8` (round 22
