@@ -1730,6 +1730,52 @@ throughout.
   `git diff --check` and `check_reinvention.py` clean; installed client
   restored and verified `DF286212...` / `1097CE40...`, DB restored to
   baseline and temporary backup tables dropped.
+- **Optimization (dx11 LOD full-list buffer skip):** the dx11
+  `CPrimMesh::BuildLodIndices` / `BuildSkinnedLodIndices` paths filled
+  `m_wideVec[0]` with the full triangle list and built each coarser
+  level with `out.resize(3 * remainingTris)` (zero-fill) plus either a
+  `memcpy` of the full list (when the collapse cut is past the vertex
+  list, notably `m_field7C == 0`) or a collapse walk. Full-list levels
+  are now left empty: `MeshDataBlock::BuildFaceDataAndLods` already
+  copies the previous remapped level when `m_wideVec[nLod]` is empty, and
+  `CRTGeometry::BuildMaterialCoverage` derives the count for an empty
+  full-list level through the new dx11-only
+  `CPrimMesh::LodLevelIsBaseTriangleList` (level 0 always; coarser levels
+  when `m_field7C == 0` and the collapse scan is empty, guarded by
+  `VertexCount() >=` the active vertex-list size so stale vectors keep
+  the old behavior). Both 44- and 52-byte vertex paths are covered; the
+  dx9 branches are unchanged.
+- **LOD profiling (temporary dx11-only timers, removed before commit):**
+  on the same warm fixed route, baselines `lod_base2` / `lod_base3`
+  measured 34.596 / 36.652 ms total (44-byte 4,478 / 4,507 calls,
+  976,052 / 978,292 tris: `lod0` 5.523 / 4.539, copy 9.445 / 9.683,
+  walk 15.050 / 18.129; 52-byte 1,123 / 1,125 calls, 164,187 / 164,209
+  tris: `lod0` 0.979 / 0.936, copy 2.112 / 1.998, walk 1.487 / 1.367;
+  15.97 MB copied in `lod_base2`). Skipping only the 44-byte full-list
+  levels measured 22.462 / 22.587 ms (`lod_cand1` / `lod_cand2`); with
+  the same skip on the skinned 52-byte path (`lod_final1` / `lod_final2`)
+  totals were 20.381 / 18.333 ms (44-byte 18.447 / 16.459, 52-byte 1.934
+  / 1.874; 4,553 / 1,079 and 4,475 / 1,093 calls), 16.271 ms below
+  `lod_base3` and 16.263 ms below `lod_base2` respectively (mean 35.62 ->
+  19.36 ms, -45.7%). A temporary equivalence probe (`lod_equiv_probe.cpp`,
+  12,000 cases, 60,000 levels, 120,000 coverage counts: 10,285 normal,
+  1,715 stale vertex-count, 607 empty-triangle and 1,151 negative-corner
+  cases) found the old and new remapped LOD arrays and coverage counts
+  identical in all cases.
+- **LOD tests and clean routes:** after removing `Dx11MeshProf.h` and all
+  temporary instrumentation, `D3D11RendererTest`, `D3D11StateTest` and
+  `D3D11EffectsTest` exited 0 (EffectsTest 26/26); `git diff --check`
+  and `check_reinvention.py` (the three changed files) clean. Clean dx11
+  build `88672209...` with DLL `8D122CA2...` route `lod_clean_dx11`
+  visited spawn Jangan, Hotan, Constantinople, Samarkand, Niya Remains,
+  Lake Forest pavilion and back to Jangan; all 13 saved captures gold
+  707 (one transient `samarkand_pos` retry 0 -> 707), no new dump and no
+  `dx11_shader_errors.log`. Clean dx9 build `723C7477...` with DLL
+  `78E71287...` route `lod_clean_dx9` repeated the same stops with all 13
+  captures gold 707 and no retries, no new dump. Installed client
+  restored and hash-checked after both routes: exe `DF286212...`, DLL
+  `1097CE40...`; DB restored to baseline and temporary `_mh1bak_*`
+  backup tables dropped (0 remaining).
 - **Next Phase 2 targets (measured, not yet done):** route DDS path
   round-19 split was `CreateFromDDS` 639.64 ms / 2,447 calls (create
   297.07 incl. 1,572 direct uploads, 875 GPU-mip top-level uploads
@@ -1749,7 +1795,7 @@ throughout.
   vertex vector reserve+fill 34.16 ms (`vecRsrv` 9.30 + `rszV` 23.29 +
   small fills; a temporary `resize(count)` probe measured `rszV` 23.29 ->
   16.7-17.1 ms but was reverted because short-read fill values differed),
-  LOD build 18.44 ms after `357ce547`, and `ensure` 135.63 ms / 466 on the
+  and `ensure` 135.63 ms / 466 on the
   round-19 DDS path (remaining client-owned DDS cost after round 24);
   `LoadCompoundArchive` `.d` loads (`545A` 162.83 ms /
   16); object `BuildRenderBuffers` remaining: plain `mesh` block-vector
