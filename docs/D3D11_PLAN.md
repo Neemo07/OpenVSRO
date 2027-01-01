@@ -1388,6 +1388,34 @@ throughout.
   was deployed from a backup of the installed `GFXFileManager.dll`
   (`1097CE40...`) and the installed DLL was restored and hash-checked
   afterwards.
+- **Geometry corruption fix `5b3bac3b` (dx11 only; regression from
+  round-22 `005416a8`):** reported building/terrain geometry spikes. Root
+  cause: `CResObject::CreateDirectMeshVertexBuffer` copied
+  `sizeof(MeshVertex) * vecVertices.size()` (32 bytes per vertex) as one
+  contiguous block from `CPrimMesh::m_vec44`, whose `Elem44` elements
+  are 44 bytes; after the first vertex the copy read each element's
+  trailing `field32` / `collapseParent` / `collapseTris` as the next
+  vertex's position/normal/UV data. Unskinned non-LOD meshes (the Lake
+  Forest pavilion, Jangan buildings) therefore rendered with garbage
+  vertices. Evidence: current `2426b494` (and `check25prepool`, round-25
+  exe with `CD3D11Buffer` reverted to pre-round-23 and the original
+  installed DLL) showed the exploded pavilion at `/PosTo 169 94 1441.1
+  22.0 958.2`; reverting only `005416a8` (temp build `550F0426...`)
+  restored the intact pavilion. The fix packs each `Elem44`'s leading
+  32 bytes per element straight into the locked `CVBStatic` cursor.
+- **Unit tests:** clean dx11 build after the fix: `D3D11RendererTest`,
+  `D3D11StateTest` and `D3D11EffectsTest` all exited 0 (EffectsTest 26
+  cases, 0 failures); `git diff --check` clean.
+- **In-world check:** clean dx11 build `38B122CE...` visual route
+  `check25fix1` with original installed `GFXFileManager.dll`
+  `1097CE40...` (10 shots all gold 707, no `dx11_shader_errors.log`;
+  Lake Forest pavilion and Jangan buildings intact) and route
+  `check25fixfast` with rebuilt `GFXFileManager.dll` `1155B7A1...`
+  deployed from a backup of `1097CE40...` (10 shots all gold 707,
+  pavilion and Jangan intact); installed DLL restored and hash-checked
+  `1097CE40...`, client restored `DF286212...`. Clean dx9 build
+  `1C11422B...` completed all route markers (`check25fixdx9`, unchanged
+  dx9 path, pavilion intact) and restored the same backup hash.
 - **Next Phase 2 targets (measured, not yet done):** route DDS path
   round-19 split was `CreateFromDDS` 639.64 ms / 2,447 calls (create
   297.07 incl. 1,572 direct uploads, 875 GPU-mip top-level uploads
