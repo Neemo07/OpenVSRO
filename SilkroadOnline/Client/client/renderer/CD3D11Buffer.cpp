@@ -1,7 +1,77 @@
 #include "CD3D11Buffer.h"
 #include <d3d9.h>           // D3DUSAGE_DYNAMIC, D3DLOCK_DISCARD
 #include <stdlib.h>
-#include <string.h>         // memset
+#include <string.h>         // memset, memcpy
+
+namespace
+{
+// Regions are loaded and discarded repeatedly. Recycling small static system-memory copies avoids
+// allocating and faulting the same amount of memory for every new set of geometry; the zero-fill
+// and whole-buffer rules above still decide what a new buffer exposes.
+const UINT kPoolBlock = 256;
+const UINT kPoolMaxLength = 64 * 1024;
+const UINT kPoolClassCount = kPoolMaxLength / kPoolBlock;
+const UINT kPoolMaxBytes = 32 * 1024 * 1024;
+
+BYTE* s_poolHead[kPoolClassCount];
+UINT s_poolBytes;
+LONG s_poolLock;
+
+void LockPool()
+{
+    while (InterlockedCompareExchange(&s_poolLock, 1, 0) != 0)
+        Sleep(0);
+}
+
+void UnlockPool()
+{
+    InterlockedExchange(&s_poolLock, 0);
+}
+
+BYTE* AllocStaticBytes(UINT length)
+{
+    if (length > kPoolMaxLength)
+        return static_cast<BYTE*>(malloc(length));
+    const UINT cls = (length - 1) / kPoolBlock;
+    const UINT capacity = (cls + 1) * kPoolBlock;
+    LockPool();
+    BYTE* bytes = s_poolHead[cls];
+    if (bytes)
+    {
+        BYTE* next;
+        memcpy(&next, bytes, sizeof(next));
+        s_poolHead[cls] = next;
+        s_poolBytes -= capacity;
+    }
+    UnlockPool();
+    if (bytes)
+        return bytes;
+    return static_cast<BYTE*>(malloc(capacity));
+}
+
+void FreeStaticBytes(BYTE* bytes, UINT length)
+{
+    if (length > kPoolMaxLength)
+    {
+        free(bytes);
+        return;
+    }
+    const UINT cls = (length - 1) / kPoolBlock;
+    const UINT capacity = (cls + 1) * kPoolBlock;
+    LockPool();
+    const bool cached = s_poolBytes + capacity <= kPoolMaxBytes;
+    if (cached)
+    {
+        BYTE* head = s_poolHead[cls];
+        memcpy(bytes, &head, sizeof(head));
+        s_poolHead[cls] = bytes;
+        s_poolBytes += capacity;
+    }
+    UnlockPool();
+    if (!cached)
+        free(bytes);
+}
+}
 
 CD3D11Buffer::CD3D11Buffer()
     : m_context(NULL), m_buffer(NULL), m_bytes(NULL), m_length(0), m_bindFlags(0), m_lockedOffset(0),
@@ -13,7 +83,8 @@ CD3D11Buffer::~CD3D11Buffer()
 {
     if (m_buffer) m_buffer->Release();
     if (m_context) m_context->Release();
-    free(m_bytes);
+    if (m_bytes)
+        FreeStaticBytes(m_bytes, m_length);
 }
 
 CD3D11Buffer* CD3D11Buffer::Create(ID3D11Device* device, UINT length, DWORD usage, UINT bind,
@@ -42,7 +113,7 @@ CD3D11Buffer* CD3D11Buffer::Create(ID3D11Device* device, UINT length, DWORD usag
     }
     else
     {
-        result->m_bytes = static_cast<BYTE*>(malloc(length));
+        result->m_bytes = AllocStaticBytes(length);
         if (!result->m_bytes)
         {
             delete result;

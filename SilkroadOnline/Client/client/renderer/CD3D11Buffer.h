@@ -8,7 +8,7 @@
 // D3DUSAGE_DYNAMIC buffers are mapped directly (D3DLOCK_DISCARD discards, any other lock must not
 // overwrite what a queued draw reads, as the client's rings do not). The others keep a copy in system
 // memory, so a lock sees the old bytes; the D3D11 buffer is created on the first bind from that copy,
-// and later locks upload their range on Unlock.
+// and later locks upload their range on Unlock. Released copies are recycled for later static buffers.
 class CD3D11Buffer
 {
 public:

@@ -182,6 +182,28 @@ static void CheckStaticUpdates(CD3D11StateMgr& states)
     buffer->Release();
 }
 
+// A recycled system-memory copy must not expose the previous buffer's bytes: a partial first write
+// still zeroes the rest, and a buffer of another size in the same pool class can reuse it.
+static void CheckStaticPoolReuse()
+{
+    void* bytes = NULL;
+    CD3D11Buffer* dirty = CD3D11Buffer::CreateVertexBuffer(g_device, 64, 0);
+    CHECK(dirty != NULL);
+    CHECK(SUCCEEDED(dirty->Lock(0, 0, &bytes, 0)));
+    memset(bytes, 0xa5, 64);
+    CHECK(SUCCEEDED(dirty->Unlock()));
+    dirty->Release();
+
+    CD3D11Buffer* reused = CD3D11Buffer::CreateVertexBuffer(g_device, 32, 0);
+    CHECK(reused != NULL);
+    CHECK(SUCCEEDED(reused->Lock(0, 4, &bytes, 0)));
+    const BYTE* b = static_cast<const BYTE*>(bytes);
+    CHECK(b[4] == 0 && b[31] == 0);
+    memset(bytes, 0x3c, 4);
+    CHECK(SUCCEEDED(reused->Unlock()));
+    reused->Release();
+}
+
 // A full-target quad of one colour, or of texture 0.
 static void Fill(CD3D11StateMgr& states, DWORD color, bool textured)
 {
@@ -812,8 +834,9 @@ int main()
     // A dynamic ring: append without overwriting, then start over.
     CheckDynamic(states);
 
-    // A static buffer: created on first bind, uploaded range on a later Unlock.
+    // A static buffer: created on first bind, uploaded range on a later Unlock, recycled storage.
     CheckStaticUpdates(states);
+    CheckStaticPoolReuse();
 
     // An empty texture: zero upload deferred to first use, single upload when filled first.
     CheckEmptyTexture(states);
