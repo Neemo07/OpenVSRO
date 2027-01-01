@@ -1673,6 +1673,63 @@ throughout.
   all captures gold 707 and no retries, no new dump. Installed client
   restored and verified after both routes: exe `DF286212...`, DLL
   `1097CE40...`; temporary DB backup tables restored and dropped.
+- **Optimization (dx11 bounded CPU DDJ payload cache):** new
+  `DDJPayloadCache.h/.cpp` (added to `CL_RENDERER` only for dx11) caches
+  compressed DDJ records (`nSize` normalized to the bytes actually read,
+  `dwResourceType`, DDS bytes) by `(IFileManager*, path, ddj offset)`.
+  Lookups run before the loader opens the pack and copy the record into
+  the caller's existing scratch buffer, followed by a fresh
+  `CD3D11Texture::CreateFromDDS` call per load; GPU textures, mip chains
+  and scratch buffers are not shared. The main-thread
+  `LoadJmxDdjTextureFromFileSystem` path uses `g_pDDJScratchBuffer`; the
+  worker `CTextureLoadingManager::OpenAndCreateRuntimeTexture` path grows
+  its scratch to `MaxEntryBytes()` before a lookup and applies `SetLOD`
+  on a hit. Entries are inserted only after successful texture creation,
+  replaced in place, evicted LRU, capped at 256 KiB per record and
+  128 MiB committed, and accounted with `_msize` on owned `malloc`
+  payload blocks. A payload stored in `std::vector` data cannot be
+  measured with `_msize`: MSVC 14.52 aligns blocks >= 4 KiB and stores
+  an interior pointer, and the probe exited `0xC0000374`; the large
+  payload test failed the same way before the malloc-backed `Entry`
+  fix. The cache is a process-lifetime singleton because the loader
+  worker stops during static destruction. Access is serialized by one
+  critical section. Profiling was temporary env-gated dx11 code,
+  removed before commit.
+- **Cache profiling (interleaved fixed routes, temporary instrumentation):**
+  MAIN/WORK total ms and hits: off1 9,972 calls 3,737.93 / 99 calls
+  122.54 (cold, 0 / 0 hits); on2 10,022 calls 3,413.19 / 96 calls
+  116.01 (2,138 / 3 hits); off2 9,974 calls 1,734.62 / 100 calls 54.35;
+  on3 9,973 calls 1,689.20 / 96 calls 55.44 (2,089 / 3 hits); off3
+  10,020 calls 1,651.51 / 103 calls 58.94; on4 9,991 calls 1,871.59 /
+  98 calls 56.76 (2,107 / 3 hits). Final on4 stats: 2,110 hits, 7,979
+  misses, 6,343 inserts, 669 evictions, 113 rejections, 5,674 entries,
+  134,101,222 of 134,217,728 committed bytes. On that route 4,952 of
+  6,436 unique paths were never repeated, so warm cache-on totals
+  (1,689-1,872 ms) did not beat warm cache-off totals (1,652-1,735 ms);
+  median hit (~0.13-0.15 ms) was about equal to a warm miss, while the
+  first cold-ish run measured 0.37 ms median miss versus 0.15 ms hit.
+- **Cache tests and clean routes:** standalone `DDJPayloadCacheTest`
+  (basic keys, offsets, replacement, copy/move ownership, LRU, budget
+  and cap rejection, large 64 KiB + 17 payload, 4-thread access) passed
+  with default flags and with `/MT /std:c++20 /D_ITERATOR_DEBUG_LEVEL=1
+  /DBS_SHARED_STL`; `D3D11RendererTest`, `D3D11StateTest` and
+  `D3D11EffectsTest` exited 0 (EffectsTest 26/26). Clean dx11 build
+  `8EC1AD2D...` (DLL `8D122CA2...`) route `ddjc_final_dx11` visited
+  spawn Jangan, Hotan, Constantinople, Samarkand, Niya Remains, Lake
+  Forest pavilion and back; all saved captures gold 707 (transient
+  retries on constantinople, samarkand_pos and niya_remains from 0 to
+  707), no new dump and no `dx11_shader_errors.log`. An initial clean
+  route (`ddjc_clean_dx11`) stalled on a terrain-only loading frame after
+  the probe mistook it for the world HUD; a repeat with the old script
+  (`ddjc_clean2_dx11`) completed all stops, and the validation script
+  now also requires the bottom HUD's dark pixels before accepting a
+  capture (`ddjc_final_dx11`). Clean dx9 build `09B788E9...` (DLL
+  `78E71287...`) route `ddjc_final_dx9` completed the same stops with
+  all 13 captures gold 707 and no retries; the dx9 binary contains no
+  `DDJPayloadCache`, `GetDDJPayloadCache` or `OPENVSRO_DDJ` strings.
+  `git diff --check` and `check_reinvention.py` clean; installed client
+  restored and verified `DF286212...` / `1097CE40...`, DB restored to
+  baseline and temporary backup tables dropped.
 - **Next Phase 2 targets (measured, not yet done):** route DDS path
   round-19 split was `CreateFromDDS` 639.64 ms / 2,447 calls (create
   297.07 incl. 1,572 direct uploads, 875 GPU-mip top-level uploads
