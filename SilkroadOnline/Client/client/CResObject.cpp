@@ -954,8 +954,9 @@ BOOL CResObject::CreateMeshVertexBuffer(MeshBatchVector& vecBatches)
 }
 
 #ifdef OPENVSRO_CLIENT_RENDERER_DX11
-// Unskinned non-LOD mesh pass: the blocks hold only their vertex counts, so copy the source meshes'
-// Elem44 vertices directly into the vertex buffer in batch/face order.
+// Unskinned non-LOD mesh pass: the blocks hold only their vertex counts, so pack the leading
+// MeshVertex fields of each source Elem44 straight into the locked vertex buffer in batch/face order.
+// Elem44 has a 44-byte stride, so the vertices cannot be copied as one contiguous MeshVertex array.
 BOOL CResObject::CreateDirectMeshVertexBuffer(MeshBatchVector& vecBatches)
 {
     int nVertices = 0;
@@ -993,8 +994,17 @@ BOOL CResObject::CreateDirectMeshVertexBuffer(MeshBatchVector& vecBatches)
                 if (pFace->nBlockIndex != nBlock)
                     continue;
                 const LVector<CPrimMesh::Elem44>::Type& vecVertices = pFace->pMesh->m_vec44;
-                if (!vecVertices.empty())
-                    m_pVertexBuffer->Write(vecVertices.data(), sizeof(MeshDataBlock::MeshVertex) * vecVertices.size());
+                const size_t nCount = vecVertices.size();
+                if (!nCount)
+                    continue;
+                MeshDataBlock::MeshVertex* pDst =
+                    static_cast<MeshDataBlock::MeshVertex*>(m_pVertexBuffer->m_pLockedBuf);
+                const CPrimMesh::Elem44* pSrc = vecVertices.data();
+                for (size_t i = 0; i < nCount; ++i)
+                    memcpy(pDst + i, pSrc + i, sizeof(MeshDataBlock::MeshVertex));
+                const size_t nBytes = sizeof(MeshDataBlock::MeshVertex) * nCount;
+                m_pVertexBuffer->m_iLockedByte -= static_cast<int>(nBytes);
+                m_pVertexBuffer->m_pLockedBuf = pDst + nCount;
             }
             nBaseVertex += pBlock->GetVertexCount();
         }
