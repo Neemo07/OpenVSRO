@@ -36,6 +36,7 @@ CPFileManager::CPFileManager()
     m_cache.SetLimit(10);
     m_hWnd = NULL;
     m_bLocked = 0;
+    m_bFastRead = 0;
 }
 
 // 0x1000BBB1 (FLIRT-misnamed ~SchedulerBase); scalar deleting destructor 0x1000BCA8 (slot 55).
@@ -53,6 +54,12 @@ int CPFileManager::GetType()
 // 0x10003FED
 BOOL CPFileManager::SetConfig(int nKey, int nValue)
 {
+    // Key 4 (not in the original): opt-in coalesced bulk reads for a read-only pack.
+    if (nKey == 4)
+    {
+        m_bFastRead = nValue != 0 ? 1 : 0;
+        return TRUE;
+    }
     if (nKey != 1)
         return FALSE;
     m_cache.SetLimit(nValue);
@@ -62,6 +69,12 @@ BOOL CPFileManager::SetConfig(int nKey, int nValue)
 // 0x1000400D
 BOOL CPFileManager::GetConfig(int nKey, int* pnValue)
 {
+    // Key 4 (not in the original): whether SetConfig key 4 is enabled.
+    if (nKey == 4)
+    {
+        *pnValue = m_bFastRead;
+        return TRUE;
+    }
     if (nKey != 1)
         return FALSE;
     *pnValue = m_cache.m_nLimit;
@@ -911,6 +924,10 @@ void CPFileManager::WriteCachePage(SCachePage* pPage)
     }
 }
 
+// The page read failure message inside ReadRaw: "Part of the pack file cannot be read."
+static const char s_szPackReadFailed[] =
+    "\xC6\xD1\xC6\xC4\xC0\xCF \xC0\xCF\xBA\xCE\xB8\xA6 \xC0\xD0\xC0\xBB\xBC\xF6 \xBE\xF8\xB4\xD9.";
+
 // 0x10003BC7
 BOOL CPFileManager::ReadRaw(void* pBuffer, DWORD cb, DWORD* pcbRead)
 {
@@ -936,10 +953,8 @@ BOOL CPFileManager::ReadRaw(void* pBuffer, DWORD cb, DWORD* pcbRead)
             ::ReadFile(m_hFile, pPage->abData, CACHE_PAGE_SIZE, &cbRead, NULL);
             if (cbRead != CACHE_PAGE_SIZE)
             {
-                // "Part of the pack file cannot be read."
-                const char* pszText = "\xc6\xd1\xc6\xc4\xc0\xcf \xc0\xcf\xba\xce\xb8\xa6 \xc0\xd0\xc0\xbb\xbc\xf6 \xbe\xf8\xb4\xd9.";
-                if (m_pfnCallback == NULL || !m_pfnCallback(0, pszText, "false"))
-                    FMMessageBox(m_hWnd, pszText, "false", 0);
+                if (m_pfnCallback == NULL || !m_pfnCallback(0, s_szPackReadFailed, "false"))
+                    FMMessageBox(m_hWnd, s_szPackReadFailed, "false", 0);
                 return FALSE;
             }
         }
@@ -1507,6 +1522,71 @@ BOOL CPFileManager::Close(HANDLE hFile)
     return TRUE;
 }
 
+// Not in the original: cached pages are copied from m_cache and each contiguous uncached run is
+// read with one ReadFile straight into the buffer, instead of a 4 KB ReadFile and cache insertion
+// per page. Enabled per manager with SetConfig key 4.
+BOOL CPFileManager::ReadCoalesced(void* pBuffer, DWORD cb, DWORD* pcbRead)
+{
+    BYTE* pOut = (BYTE*)pBuffer;
+    __int64 qwPos = (__int64)m_qwIoPos;
+    const __int64 qwEnd = qwPos + cb;
+    DWORD cbDone = 0;
+
+    while (qwPos < qwEnd)
+    {
+        const int nPage = (int)(qwPos >> CACHE_PAGE_SHIFT);
+        const int nOffset = (int)(qwPos & (CACHE_PAGE_SIZE - 1));
+        SCachePage* pPage = m_cache.FindPage(nPage);
+        if (pPage != NULL)
+        {
+            DWORD cbCopy = CACHE_PAGE_SIZE - nOffset;
+            if ((__int64)cbCopy > qwEnd - qwPos)
+                cbCopy = (DWORD)(qwEnd - qwPos);
+            memcpy(pOut + cbDone, pPage->abData + nOffset, cbCopy);
+            qwPos += cbCopy;
+            cbDone += cbCopy;
+            continue;
+        }
+
+        // The uncached run goes on page by page until a cached page or the end of the request.
+        __int64 qwRunEnd = qwPos + CACHE_PAGE_SIZE - nOffset;
+        if (qwRunEnd > qwEnd)
+            qwRunEnd = qwEnd;
+        while (qwRunEnd < qwEnd
+               && m_cache.FindPage((int)(qwRunEnd >> CACHE_PAGE_SHIFT)) == NULL)
+        {
+            qwRunEnd += CACHE_PAGE_SIZE;
+            if (qwRunEnd > qwEnd)
+                qwRunEnd = qwEnd;
+        }
+
+        const DWORD cbRun = (DWORD)(qwRunEnd - qwPos);
+        LARGE_INTEGER pos;
+        pos.QuadPart = qwPos;
+        if (!::SetFilePointerEx(m_hFile, pos, NULL, FILE_BEGIN))
+            return FALSE;
+        DWORD cbRunDone = 0;
+        while (cbRunDone < cbRun)
+        {
+            DWORD cbRead = 0;
+            if (!::ReadFile(m_hFile, pOut + cbDone + cbRunDone, cbRun - cbRunDone, &cbRead, NULL)
+              || cbRead == 0)
+            {
+                if (m_pfnCallback == NULL || !m_pfnCallback(0, s_szPackReadFailed, "false"))
+                    FMMessageBox(m_hWnd, s_szPackReadFailed, "false", 0);
+                return FALSE;
+            }
+            cbRunDone += cbRead;
+        }
+        qwPos = qwRunEnd;
+        cbDone += cbRun;
+    }
+
+    *pcbRead = cbDone;
+    m_qwIoPos = (unsigned __int64)qwPos;
+    return TRUE;
+}
+
 // 0x10007E82
 BOOL CPFileManager::Read(HANDLE hFile, void* pBuffer, DWORD dwSize, DWORD* pdwRead)
 {
@@ -1528,7 +1608,8 @@ BOOL CPFileManager::Read(HANDLE hFile, void* pBuffer, DWORD dwSize, DWORD* pdwRe
     }
 
     m_qwIoPos = file.qwCursor;
-    if (ReadRaw(pBuffer, dwToRead, pdwRead))
+    const bool fast = m_bFastRead && !m_bWritable && !file.bWrite && dwToRead >= CACHE_PAGE_SIZE;
+    if (fast ? ReadCoalesced(pBuffer, dwToRead, pdwRead) : ReadRaw(pBuffer, dwToRead, pdwRead))
     {
         file.qwCursor += *pdwRead;
         return TRUE;

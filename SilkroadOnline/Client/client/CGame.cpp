@@ -864,6 +864,14 @@ void CGame::OpenPackFiles()
     m_pParticlesFM->SetConfig(2, 1);
     m_pMediaFM->SetConfig(2, 1);
     m_pMusicFM->SetConfig(2, 1);
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+    // Round 25 (dx11 only): read-only packs opt into GFXFileManager's coalesced bulk read.
+    m_pMediaFM->SetConfig(4, 1);
+    m_pMapFM->SetConfig(4, 1);
+    m_pDataFM->SetConfig(4, 1);
+    m_pMusicFM->SetConfig(4, 1);
+    m_pParticlesFM->SetConfig(4, 1);
+#endif
 
     m_pMediaFM->SetRootDirectory((strProgramDir + "Media\\").c_str());
     m_pMapFM->SetRootDirectory((strProgramDir + "Map\\").c_str());
@@ -894,6 +902,9 @@ void CGame::OpenPackFiles()
             ExitOnPackFileError();
         pFileManager->SetConfig(1, 500);
         pFileManager->SetConfig(2, 1);
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+        pFileManager->SetConfig(4, 1);
+#endif
         pFileManager->SetRootDirectory((strProgramDir + astrLoaderPack[i] + "\\").c_str());
         pFileManager->LockDirectory(2);
         m_textureLoading.SetFileManagerByIndex(i, pFileManager);
