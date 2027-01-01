@@ -20,11 +20,12 @@ public:
     // A texture to draw into (A8R8G8B8, X8R8G8B8 or A1R5G5B5 / X1R5G5B5).
     static CD3D11Texture* CreateRenderTarget(ID3D11Device* device, UINT width, UINT height, D3DFORMAT format);
     // A texture from a DDS file image (a DDJ record's abyImage), with the mip levels the file
-    // holds. DXT1/3/5, V8U8, P8 and the RGB(A) formats; other layouts than those of Create are converted
-    // to A8R8G8B8 / X8R8G8B8. 2D textures, cube maps with all faces and volumes. fullMipChain adds
-    // the missing levels of a 32-bit, DXT or P8 2D texture with a box filter, as D3DX does by default
-    // (a DXT texture becomes A8R8G8B8 then; P8 becomes X8R8G8B8; not for 16-bit formats). NULL for
-    // unknown formats and truncated data.
+    // holds. DXT1/3/5, V8U8, P8, R5G6B5 and the RGB(A) formats; other layouts than those of Create
+    // are converted to A8R8G8B8 / X8R8G8B8. 2D textures, cube maps with all faces and volumes.
+    // fullMipChain adds the missing levels of a 32-bit, DXT or P8 2D texture with a box filter, as
+    // D3DX does by default (a DXT texture becomes A8R8G8B8 then; P8 becomes X8R8G8B8; a single-level
+    // R5G6B5 chain becomes X8R8G8B8; not for other 16-bit formats). NULL for unknown formats and
+    // truncated data.
     static CD3D11Texture* CreateFromDDS(ID3D11Device* device, const void* data, size_t size,
                                         bool fullMipChain = false, bool allowGpuMips = true);
     ULONG AddRef() { return InterlockedIncrement(&m_references); }

@@ -76,7 +76,11 @@ static bool CheckDdj(CD3D11Backend& backend, const char* path)
 
     const bool blocks = desc.Format == DXGI_FORMAT_BC1_UNORM || desc.Format == DXGI_FORMAT_BC2_UNORM ||
                         desc.Format == DXGI_FORMAT_BC3_UNORM;
-    const UINT bytes = blocks ? (desc.Format == DXGI_FORMAT_BC1_UNORM ? 8 : 16) : 4;
+    const bool packed16 = desc.Format == DXGI_FORMAT_B5G6R5_UNORM ||
+                          desc.Format == DXGI_FORMAT_B5G5R5A1_UNORM ||
+                          desc.Format == DXGI_FORMAT_B4G4R4A4_UNORM ||
+                          desc.Format == DXGI_FORMAT_R8G8_SNORM;
+    const UINT bytes = blocks ? (desc.Format == DXGI_FORMAT_BC1_UNORM ? 8 : 16) : packed16 ? 2 : 4;
     const BYTE* source = data + 20 + 128;
     for (UINT level = 0; same && level < desc.MipLevels; ++level)
     {
@@ -151,6 +155,7 @@ int main(int argc, char** argv)
         { D3DFMT_X8R8G8B8, 4, 0x0000ff00, 0x00ff00 },
         { D3DFMT_A1R5G5B5, 2, 0x8000 | (31 << 10), 0xff0000 },
         { D3DFMT_A4R4G4B4, 2, 0xf00f, 0x0000ff },
+        { D3DFMT_R5G6B5, 2, 0xffe0, 0xffff00 },
     };
     for (int i = 0; i < ARRAYSIZE(cases); ++i)
     {

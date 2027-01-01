@@ -17,7 +17,8 @@ namespace
         {
         case D3DFMT_A8R8G8B8: *dxgi = DXGI_FORMAT_B8G8R8A8_UNORM; *blockBytes = 4; return true;
         case D3DFMT_X8R8G8B8: *dxgi = DXGI_FORMAT_B8G8R8X8_UNORM; *blockBytes = 4; return true;
-        // The 16-bit colour formats need Windows 8 or later.
+        case D3DFMT_R5G6B5:  *dxgi = DXGI_FORMAT_B5G6R5_UNORM;  *blockBytes = 2; return true;
+        // The remaining 16-bit colour formats need Windows 8 or later.
         case D3DFMT_A1R5G5B5: *dxgi = DXGI_FORMAT_B5G5R5A1_UNORM; *blockBytes = 2; return true;
         case D3DFMT_A4R4G4B4: *dxgi = DXGI_FORMAT_B4G4R4A4_UNORM; *blockBytes = 2; return true;
         case D3DFMT_V8U8:     *dxgi = DXGI_FORMAT_R8G8_SNORM;     *blockBytes = 2; return true;
@@ -599,6 +600,8 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
     {
         if (bits == 32 && r == 0x00ff0000 && g == 0x0000ff00 && b == 0x000000ff)
             format = a ? D3DFMT_A8R8G8B8 : D3DFMT_X8R8G8B8;
+        else if (bits == 16 && r == 0xf800 && g == 0x07e0 && b == 0x001f && a == 0)
+            format = D3DFMT_R5G6B5;
         else if (bits == 16 && r == 0x7c00 && g == 0x03e0 && b == 0x001f && a == 0x8000)
             format = D3DFMT_A1R5G5B5;
         else if (bits == 16 && r == 0x0f00 && g == 0x00f0 && b == 0x000f && a == 0xf000)
@@ -608,6 +611,15 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
             format = a ? D3DFMT_A8R8G8B8 : D3DFMT_X8R8G8B8;
             convertBytes = bits / 8;
         }
+    }
+
+    // B5G6R5_UNORM has no GPU mip generation; a single-level 2D R5G6B5 image that needs its full
+    // chain keeps the old expansion to X8R8G8B8 and generated mips.
+    if (format == D3DFMT_R5G6B5 && fullMipChain && !cube && !volume && fileLevels == 1 &&
+        fullChain > 1)
+    {
+        format = D3DFMT_X8R8G8B8;
+        convertBytes = 2;
     }
 
     DXGI_FORMAT dxgi;

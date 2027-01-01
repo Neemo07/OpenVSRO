@@ -662,8 +662,8 @@ static void CheckTextures(CD3D11StateMgr& states)
         grown->Release();
     }
 
-    // A 2 x 2 R5G6B5 image expands to X8R8G8B8 with Channel()'s rounding (5-bit 3 = 25, 6-bit 15 =
-    // 61, not bit replication's 24 and 60).
+    // A 2 x 2 R5G6B5 image keeps its 16-bit format and raw texels; D3D11 samples the 5/6-bit
+    // channels directly (5-bit 3 -> 25, 6-bit 15 -> 61, matching Channel()'s rounding).
     DWORD rgb16[32 + 2] = { 0x20534444, 124, 0, 2, 2 };
     rgb16[1 + 19] = 0x40;
     rgb16[1 + 21] = 16;
@@ -673,26 +673,56 @@ static void CheckTextures(CD3D11StateMgr& states)
     rgb16[32] = 0x1800 | (0x01e0 << 16);
     rgb16[33] = 0x0003 | (0xffff << 16);
     CD3D11Texture* rgb = CD3D11Texture::CreateFromDDS(g_device, rgb16, 128 + 8);
-    CHECK(rgb != NULL && rgb->Format() == D3DFMT_X8R8G8B8);
+    CHECK(rgb != NULL && rgb->Format() == D3DFMT_R5G6B5);
     if (rgb)
     {
+        D3DSURFACE_DESC surface;
+        CHECK(SUCCEEDED(rgb->GetLevelDesc(0, &surface)));
+        CHECK(surface.Format == D3DFMT_R5G6B5 && surface.Width == 2 && surface.Height == 2);
         D3DLOCKED_RECT locked;
         CHECK(SUCCEEDED(rgb->Lock(&locked, NULL)));
-        DWORD* row0 = reinterpret_cast<DWORD*>(locked.pBits);
-        const DWORD* row1 = reinterpret_cast<const DWORD*>(static_cast<BYTE*>(locked.pBits) + locked.Pitch);
-        CHECK(row0[0] == 0xff190000);
-        CHECK(row0[1] == 0xff003d00);
-        CHECK(row1[0] == 0xff000019);
-        CHECK(row1[1] == 0xffffffff);
-        // A loaded texture's first Lock reads the top level back; its Unlock uploads edits.
-        row0[0] = 0xffff0000;
+        CHECK(locked.Pitch == 4);
+        WORD* row0 = reinterpret_cast<WORD*>(locked.pBits);
+        const WORD* row1 = reinterpret_cast<const WORD*>(
+            static_cast<const BYTE*>(locked.pBits) + locked.Pitch);
+        CHECK(row0[0] == 0x1800);
+        CHECK(row0[1] == 0x01e0);
+        CHECK(row1[0] == 0x0003);
+        CHECK(row1[1] == 0xffff);
         CHECK(SUCCEEDED(rgb->Unlock()));
         states.ResetStates();
         states.SetTexture(0, rgb);
         Fill(states, 0xffffffff, true);
+        CHECK_PIXEL(16, 16, 0x190000);
+        // A loaded texture's first Lock reads the top level back; its Unlock uploads edits.
+        CHECK(SUCCEEDED(rgb->Lock(&locked, NULL)));
+        row0 = reinterpret_cast<WORD*>(locked.pBits);
+        row0[0] = 0xf800;
+        CHECK(SUCCEEDED(rgb->Unlock()));
+        Fill(states, 0xffffffff, true);
         CHECK_PIXEL(16, 16, 0xff0000);
         states.SetTexture(0, NULL);
         rgb->Release();
+    }
+
+    // A single-level R5G6B5 image whose full chain has to be generated still expands to
+    // X8R8G8B8, preserving the old D3DX-compatible chain.
+    CD3D11Texture* rgbChain = CD3D11Texture::CreateFromDDS(g_device, rgb16, 128 + 8, true);
+    CHECK(rgbChain != NULL && rgbChain->Format() == D3DFMT_X8R8G8B8);
+    CHECK(rgbChain && rgbChain->GetLevelCount() == 2);
+    if (rgbChain)
+    {
+        D3DLOCKED_RECT locked;
+        CHECK(SUCCEEDED(rgbChain->Lock(&locked, NULL)));
+        const DWORD* row0 = reinterpret_cast<const DWORD*>(locked.pBits);
+        const DWORD* row1 = reinterpret_cast<const DWORD*>(
+            static_cast<const BYTE*>(locked.pBits) + locked.Pitch);
+        CHECK(row0[0] == 0xff190000);
+        CHECK(row0[1] == 0xff003d00);
+        CHECK(row1[0] == 0xff000019);
+        CHECK(row1[1] == 0xffffffff);
+        rgbChain->Unlock();
+        rgbChain->Release();
     }
 
     // An 8-bit palettized (P8) DDS expands through its RGBA palette to X8R8G8B8; stored mips
