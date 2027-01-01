@@ -1522,9 +1522,11 @@ BOOL CPFileManager::Close(HANDLE hFile)
     return TRUE;
 }
 
-// Not in the original: cached pages are copied from m_cache and each contiguous uncached run is
-// read with one ReadFile straight into the buffer, instead of a 4 KB ReadFile and cache insertion
-// per page. Enabled per manager with SetConfig key 4.
+// Not in the original: cached pages are copied from m_cache; each contiguous uncached run of full
+// pages is read with one ReadFile straight into the buffer and then inserted into m_cache, and
+// the partial page at either end (if uncached) is loaded whole into m_cache as ReadRaw does.
+// Keeping m_cache populated matches ReadRaw for later small reads while avoiding a 4 KB ReadFile
+// and cache lookup per page. Enabled per manager with SetConfig key 4.
 BOOL CPFileManager::ReadCoalesced(void* pBuffer, DWORD cb, DWORD* pcbRead)
 {
     BYTE* pOut = (BYTE*)pBuffer;
@@ -1548,17 +1550,40 @@ BOOL CPFileManager::ReadCoalesced(void* pBuffer, DWORD cb, DWORD* pcbRead)
             continue;
         }
 
-        // The uncached run goes on page by page until a cached page or the end of the request.
-        __int64 qwRunEnd = qwPos + CACHE_PAGE_SIZE - nOffset;
-        if (qwRunEnd > qwEnd)
-            qwRunEnd = qwEnd;
-        while (qwRunEnd < qwEnd
-               && m_cache.FindPage((int)(qwRunEnd >> CACHE_PAGE_SHIFT)) == NULL)
+        // A partial page at either end of the request (or an unaligned uncached start) is
+        // loaded whole into m_cache so the cached page holds the same bytes ReadRaw would
+        // have loaded; the requested slice is copied out of it.
+        if (nOffset != 0 || qwEnd - qwPos < CACHE_PAGE_SIZE)
         {
-            qwRunEnd += CACHE_PAGE_SIZE;
-            if (qwRunEnd > qwEnd)
-                qwRunEnd = qwEnd;
+            LARGE_INTEGER pos;
+            pos.QuadPart = (__int64)nPage << CACHE_PAGE_SHIFT;
+            if (!::SetFilePointerEx(m_hFile, pos, NULL, FILE_BEGIN))
+                return FALSE;
+            pPage = m_cache.AcquirePage(nPage);
+            DWORD cbRead = 0;
+            if (!::ReadFile(m_hFile, pPage->abData, CACHE_PAGE_SIZE, &cbRead, NULL)
+              || cbRead != CACHE_PAGE_SIZE)
+            {
+                if (m_pfnCallback == NULL || !m_pfnCallback(0, s_szPackReadFailed, "false"))
+                    FMMessageBox(m_hWnd, s_szPackReadFailed, "false", 0);
+                return FALSE;
+            }
+            DWORD cbCopy = CACHE_PAGE_SIZE - nOffset;
+            if ((__int64)cbCopy > qwEnd - qwPos)
+                cbCopy = (DWORD)(qwEnd - qwPos);
+            memcpy(pOut + cbDone, pPage->abData + nOffset, cbCopy);
+            qwPos += cbCopy;
+            cbDone += cbCopy;
+            continue;
         }
+
+        // qwPos is page aligned and at least one full page remains. The uncached run goes on
+        // page by page until a cached page or a partial last page; those full pages are read
+        // with one ReadFile directly into pBuffer and then inserted into m_cache.
+        __int64 qwRunEnd = qwPos + CACHE_PAGE_SIZE;
+        while (qwRunEnd + CACHE_PAGE_SIZE <= qwEnd
+               && m_cache.FindPage((int)(qwRunEnd >> CACHE_PAGE_SHIFT)) == NULL)
+            qwRunEnd += CACHE_PAGE_SIZE;
 
         const DWORD cbRun = (DWORD)(qwRunEnd - qwPos);
         LARGE_INTEGER pos;
@@ -1577,6 +1602,14 @@ BOOL CPFileManager::ReadCoalesced(void* pBuffer, DWORD cb, DWORD* pcbRead)
                 return FALSE;
             }
             cbRunDone += cbRead;
+        }
+
+        const int nRunPages = (int)(cbRun >> CACHE_PAGE_SHIFT);
+        for (int i = 0; i < nRunPages; ++i)
+        {
+            SCachePage* pNewPage = m_cache.AcquirePage(nPage + i);
+            memcpy(pNewPage->abData, pOut + cbDone + (size_t)i * CACHE_PAGE_SIZE,
+                   CACHE_PAGE_SIZE);
         }
         qwPos = qwRunEnd;
         cbDone += cbRun;
