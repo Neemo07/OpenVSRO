@@ -1489,6 +1489,41 @@ throughout.
   `A5383ABF...` route `ddjfixdx9` repeated the same stops with the same
   result (all gold 707, no new dump). Installed client restored and
   hash-checked after both routes: exe `DF286212...`, DLL `1097CE40...`.
+- **In-world verification of the 12 overstated DDJ records:** temporary
+  dx11 instrumentation on the loader request/async result paths (removed
+  before commit) exercised all 12 records through real item use/equip:
+  - Male avatar hat `ITEM_MALL_AVATAR_M_2017_SAYTAN_HAT` (43840) equipped
+    on the character: `avatar_m_2017_saytan_hat.ddj` and its `_dress` and
+    `_01` companions reached `async 1`.
+  - `ITEM_COS_C_HORSE1..3` mounts: `c_horse_1..3.ddj` reached `async 1`.
+  - `ITEM_COS_C_DHORSE1..3` transports: `c_dhorse1/5/6_01/02.ddj`
+    reached `async 1` (`c_dhorse1_02`, `c_dhorse5_02`, `c_dhorse6_02`
+    are overstated records).
+  - `ITEM_COS_T_DHORSE2/3` transports (require trader job state and
+    level 90; scroll consumed on right-click): `t_dhorse2/3_01/02.ddj`
+    reached `async 1`; PgUp -> agreement Yes destroyed the transport and
+    deleted the `_CharCOS`/`_InvCOS` rows.
+  - `t_dhorse2_03.ddj` and `t_dhorse3_03.ddj`: both records were read
+    and passed to DDS decode, returning `async 0`. They are valid 8-bit
+    palettized DDS files (`DDPF_PALETTEINDEXED8`, flags 0x20, 8 bpp,
+    256x256, 9 mips, 1024-byte palette, 88,533-byte DDS / 88,553-byte
+    entry, overstated `nSize` 88,797). `CD3D11Texture::CreateFromDDS`
+    does not map palette-indexed formats (pre-existing dx11 format gap,
+    not a clamp failure).
+  - Female avatar hat `ITEM_MALL_AVATAR_W_2017_SAYTAN_HAT` (43841):
+    `CIFNewItemMall::AddPreviewItem` gates on
+    `CSOItem::CheckRequirements(0xFFFF)`, whose `REQ_RACE` rejects the
+    female item for the male character; the old `CIFItemMall` window is
+    not instantiated in this build. Verified instead with a temporary
+    female character model (`RefObjID` 1908 -> 1930), empty equipment
+    slots and the avatar item in `_InventoryForAvatar` slot 0:
+    `avatar_w_2017_saytan_hat.ddj` (with `_dress` and `_01`) reached
+    `async 1`. The DB was backed up before the change and restored
+    afterwards; normal client (exe `DF286212...`, DLL `1097CE40...`)
+    logged in at level 77 and the baseline row/slot/item state
+    (items max ID 27, pool 27 rows, `_LatestItemSerial` 202, COS rows
+    cleared, inventory/avatar slots restored) was checked. Temporary
+    instrumentation was removed and the test item-2159 dump deleted.
 - **Next Phase 2 targets (measured, not yet done):** route DDS path
   round-19 split was `CreateFromDDS` 639.64 ms / 2,447 calls (create
   297.07 incl. 1,572 direct uploads, 875 GPU-mip top-level uploads
