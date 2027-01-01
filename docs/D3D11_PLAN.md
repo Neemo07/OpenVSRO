@@ -1331,6 +1331,63 @@ throughout.
   `BFF07D9B...` (no work to do; renderer and test files are dx11-only)
   completed all route markers (`round24dx9`; dx9 does not write the dx11
   frame CSV) and restored the same backup hash.
+- **Profiling round 25 (shared GFX read path; temporary dx11-only
+  `Dx11EnsureProf.h` and timers in the client ensure/DDJ/load files,
+  removed before the code commit):** full-route `L`/`D`/`C` logging and
+  ensure-gated logging on the same route. Baseline ensure (466 unique
+  misses): `E` 323.1 ms, `L` 312.0 ms (open 3.0, header 15.3, stream
+  293.1, close 0.7), `D` 291.3 ms (size 0.1, body read 165.4, D3DX info
+  3.0, `CreateFromDDS` 122.9), `C` 113.4 ms; all flags 27, DXT1 x416 /
+  DXT3 x50, 8-10 mips. First full-route baseline trace: `L` 6,879 calls
+  / 4,951.3 ms (stream 4,458.2), `D` body read 3,210.25 ms / 6,360
+  calls, `C` 1,316.03 ms; 403 repeated successful DDJ paths / 467 extra
+  calls. OS file-cache state varied strongly between route runs (the
+  first trace was cold; later warm runs read the packs from RAM), so all
+  before/after comparisons below use consecutive interleaved runs and
+  discard the first cold run.
+- **Optimization `a65517d7` (dx11 opt-in in shared `GFXFileManager.dll`):**
+  `CPFileManager` gains `SetConfig`/`GetConfig` key 4 (`m_bFastRead`,
+  appended to the packed class); `Read` uses `ReadCoalesced` only when
+  the flag is set, the pack is read-only (`!m_bWritable && !file.bWrite`)
+  and the request is at least one 4 KB page. Cached pages are copied from
+  `m_cache`; each contiguous uncached run is served by one `ReadFile`
+  straight into the caller's buffer (looping on short reads, preserving
+  the page-read error callback), instead of one 4 KB `ReadFile` plus
+  cache insertion per page. Smaller reads keep the existing page-cache
+  path. The dx11 client sets key 4 on its five main packs and four loader
+  packs in `CGame::OpenPackFiles`; dx9 sets nothing, and the DLL default
+  path and write/dirty-page behavior are unchanged.
+- **Read timing after (temporary logging, same route; warm-cache runs
+  b2-b4 baseline `F5AA5762...` vs c1-c4 candidate `2331E4F7...`, one
+  thread per process; one truncated log tail line per forced exit
+  ignored):** full-route `D` body read 380.9 / 380.6 / 381.7 ms
+  (mean 381.1) -> 111.8 / 101.0 / 118.7 / 103.0 ms (mean 108.6),
+  -272.4 ms (-71.5%), on 6,326-6,351 vs 6,341-6,388 `D` calls; route
+  `L` total 1,649.6 / 1,694.5 / 1,610.5 ms (mean 1,651.5) -> 1,483.9 /
+  1,442.5 / 1,546.9 / 1,465.4 ms (mean 1,484.7), -166.9 ms (-10.1%),
+  with `L` stream 1,559.8 -> 1,380.9 ms (-11.5%) and `L` open 48.0 ->
+  42.9 ms. `L` header (small reads) rose 39.2 -> 56.2 ms (+43%) because
+  coalesced bulk reads no longer populate `m_cache` for later small
+  reads; the net `L` still fell. Ensure `D` body read 11.43 / 9.22 /
+  8.97 ms (mean 9.87) -> 3.87 / 4.17 / 5.44 / 4.01 ms (mean 4.37,
+  -55.7%), ensure header 1.28 -> 4.11 ms (+2.83), while ensure `E`
+  total was dominated by `CreateFromDDS` GPU variance (baseline
+  127.96-165.86 ms vs candidate 133.04-174.03 ms) and gives no reliable
+  claim. Overall frame CSV was not used for a steady-frame claim.
+- **Unit tests:** clean dx11 build after removing the temporary logging:
+  `D3D11RendererTest`, `D3D11StateTest` and `D3D11EffectsTest` all exited
+  0 (EffectsTest 26 cases, 0 failures).
+- **In-world check (final build, clean dx11 hash `BAC9C4E2...`, rebuilt
+  `GFXFileManager.dll` `1155B7A1...`):** dx11 visual route `round25vis`
+  (spawn, Jangan with move, Lake Forest with move; 10 shots) all gold
+  707, no `dx11_shader_errors.log`; installed client restored to
+  `DF286212...`. Clean dx9 build hash `CE560689...` (shared `CGame.cpp`
+  rebuilt; dx9 sets no key 4) completed all route markers with the
+  rebuilt DLL in its default path (`round25dx9`; dx9 does not write the
+  dx11 frame CSV) and restored the same backup hash. The rebuilt DLL
+  was deployed from a backup of the installed `GFXFileManager.dll`
+  (`1097CE40...`) and the installed DLL was restored and hash-checked
+  afterwards.
 - **Next Phase 2 targets (measured, not yet done):** route DDS path
   round-19 split was `CreateFromDDS` 639.64 ms / 2,447 calls (create
   297.07 incl. 1,572 direct uploads, 875 GPU-mip top-level uploads
@@ -1365,9 +1422,10 @@ throughout.
   ms on the round-23 route; 7,335-7,404 / 507 new allocations and
   uncached frees per run remain, cache capped at 32 MB);
   `PrepareRegionArea` non-texture work (block reads, mesh
-  reads, terrain atlas fill); shared `GFXFileManager.dll` read path
-  (loading screens ~31-38 ms read each; needs approval);
-  `SDDJRecord::nSize` correctness; cell rasterize/acquire (~15 ms),
+  reads, terrain atlas fill); round-25 `a65517d7` cut shared DLL bulk
+  reads on the route (body reads -272 ms) with a small-read cache
+  regression (+17 ms header); `SDDJRecord::nSize` correctness; cell
+  rasterize/acquire (~15 ms),
   steady render 3D ~46 ms and 2D ~13 ms per frame.
 
 ## 8. Explicitly untouched
