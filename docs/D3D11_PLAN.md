@@ -1158,6 +1158,72 @@ throughout.
   `DF286212...`. Clean dx9 build hash `CDB9F70B...` completed all route
   markers (dx9 does not write the dx11 frame CSV) and restored the same
   backup hash.
+- **Profiling round 22 (static-buffer staging fill; temporary dx11-only
+  `Dx11BufProf.h`, timers and C/F/L/U logging in `CCompoundObj.cpp`,
+  `CResObject.cpp`, `CVBStatic.cpp`, `CD3D11Buffer.cpp/.h`, removed before
+  the code commit):** same route. First pass `bufprof22a` (profile build
+  `EBB4B21D...`): `FillVertexBuffer` 760 calls; `.d` 77 calls / 163,670
+  verts / 5.24 MB, loop ~3.0 ms; `o` 683 calls / 1,050,624 verts /
+  34.73 MB, loop ~13.8 ms. A half-call pre-touch probe (one byte per
+  4 KiB page before the writes) cut loop cost from ~0.61 to ~0.13 ns/B
+  `.d` and ~0.39 to ~0.12 ns/B `o`: fault cost ~2.5 ms `.d` and ~9.6 ms
+  `o`, warm memcpy ~0.5 ms `.d` / ~4.2 ms `o`. `InitializeDescriptor`
+  (malloc only) 1.52 / 1.6 ms across `.d` / `o`; begin negligible; end
+  ~0.17 ms.
+- **Rejected direct upload attempt (`bufprof22b`, profile build
+  `E7EAFC6A...`):** per-block `UpdateSubresource` with a `D3D11_BOX`
+  regressed badly against `bufprof22a`: `.d` begin 2.66 ms normal /
+  2.94 probe and loop 12.02 / 4.64 ms for 3.16 / 2.08 MB, `o` begin
+  26.73 / 26.14 ms and loop 76.11 / 62.97 ms for 17.65 / 18.34 MB
+  (~230-260 MB/s, ~20-30 us/call) versus baseline ~0.39-0.61 ns/B. It
+  also eagerly created all VBs, losing the lazy-buffer savings; reverted,
+  not committed.
+- **Broad static-buffer profile (`bufprof22all1`, profile build
+  `F351F66B...`):** 20,331 static creates (9,161 VB / 11,158 IB),
+  15,186 frees, 950,583 locks (event logging heavy). Pre-realize static
+  VB fills total 102.92 MB / ~40 ms: CResObject tag3 773 locks / 41.16 MB
+  / 16.41 ms, direct terrain/atmosphere tag0 9,375 / 61.70 MB / 23.54 ms,
+  tag1 4 / 0.07 MB; static IB pre-realize 11,158 / 71.34 MB / 16.16 ms;
+  dynamic render-ring locks VB 887,823 / 109.71 ms, IB 41,059 / 12.39 ms.
+  The staging copy still faults fresh `m_bytes` in both builds; the
+  direct-fill change targets the extra converted block copy in front of it.
+- **Optimization `005416a8` (dx11 only):** unskinned non-LOD mesh pass:
+  `MeshDataBlock` no longer stores converted `m_vecMeshVertices`;
+  `m_nDirectVertexCount` tracks the block's count (included in
+  `GetVertexCount()`), `ConvertMeshVerticesAndPalette` increments it for
+  `KIND_MESH` while still writing the rebased face indices, and
+  `CResObject::CreateDirectMeshVertexBuffer` copies each mesh's leading
+  32 `Elem44` bytes directly into the static vertex buffer with
+  `CVBStatic::Write` in batch/face order. LOD, skinned and lightmap paths
+  are unchanged; dx9 keeps the original loops and fields.
+- **Fill timing after (same temporary timers; two alternating
+  baseline/candidate pairs on the same route with direct-capable fills
+  flagged):** baseline profile build `9BB59324...` (`r22b1`, `r22b2`) vs
+  candidate profile build `C72A48F6...` (`r22c1`, `r22c2`). `.d` direct
+  counts identical (77 calls / 163,670 verts / 5.24 MB): `BuildMeshBatches`
+  total 10.39 / 9.14 -> 6.17 / 6.56 ms (mean 9.77 -> 6.37, -3.40, -34.8%).
+  `o` direct-capable baseline 545 / 541 calls, 951,379 / 933,672 verts,
+  30.44 / 29.88 MB vs candidate 535 / 535 calls, 925,035 / 925,035 verts,
+  29.60 / 29.60 MB: total 51.30 / 51.00 -> 31.06 / 33.02 ms (mean 51.15
+  -> 32.04, -19.11, -37.4%). Combined mean 60.92 -> 38.41 ms (-22.51,
+  -37.0%). Nested staging fill unchanged within noise (`.d` 3.83 / 3.29
+  vs 3.65 / 3.87; `o` direct-capable 19.76 / 16.89 vs 18.52 / 20.04);
+  subtracting it leaves AddMesh conversion/block/face work `.d` mean
+  6.21 -> 2.61 and `o` mean 32.82 -> 12.76 (combined 39.02 -> 15.37 ms,
+  -23.65, -60.6%), matching removal of the intermediate block allocation
+  and copy. Route `o` counts vary slightly between runs. Overall frame CSV
+  (noisy, loading-duration-sensitive) baseline p95 73.1 / 70.4 ms,
+  >50 ms 56.1% / 47.7%; candidate p95 70.6 / 74.0 ms, >50 ms 54.0% /
+  62.2% (one pair slower); no steady-frame claim.
+- **Unit tests:** clean dx11 build after removing the temporary profiling:
+  `D3D11RendererTest`, `D3D11StateTest` and `D3D11EffectsTest` all exited
+  0 (EffectsTest 26 cases, 0 failures).
+- **In-world check (final build, clean dx11 hash `269DD775...`):** dx11
+  visual route `round22vis` (spawn, Jangan with move, Lake Forest with
+  move; 10 shots) all gold 707, no `dx11_shader_errors.log`; installed
+  client restored to `DF286212...`. Clean dx9 build hash `BFF07D9B...`
+  completed all route markers (dx9 does not write the dx11 frame CSV) and
+  restored the same backup hash.
 - **Next Phase 2 targets (measured, not yet done):** route DDS path is now
   `CreateFromDDS` 639.64 ms / 2,447 calls (create 297.07 incl. 1,572 direct
   uploads, 875 GPU-mip top-level uploads 169.78 ms / 250,937,344 bytes, DXT
@@ -1176,18 +1242,20 @@ throughout.
   16.7-17.1 ms but was reverted because short-read fill values differed),
   LOD build 18.44 ms after `357ce547`, and `ensure` 135.63 ms / 466 on the
   round-19 DDS path; `LoadCompoundArchive` `.d` loads (`545A` 162.83 ms /
-  16); object `BuildRenderBuffers` remaining: plain `mesh` conversion
-  was 23.10 ms / 1.1M verts before `963d14cf` (all `AddResource`
-  `fdlConv` 31.73 -> 23.83 ms on the round-21 route), `fill` 19.48 ms,
-  `idx` 7.10 ms, skinned conversion and weighted remap still on the old
-  path and the round-20 skinned loop 1.53 ms / 22,795 verts with weighted
-  remap 2.27 ms / 30 calls; static-buffer allocation remaining
-  `malloc` 21.26 ms / 16,538 buffers (147.9 MB) in region preparation;
-  `PrepareRegionArea` non-texture work (block reads, mesh reads, terrain
-  atlas fill); shared `GFXFileManager.dll` read path (loading screens
-  ~31-38 ms read each; needs approval); `SDDJRecord::nSize` correctness;
-  cell rasterize/acquire (~15 ms), steady render 3D ~46 ms and 2D ~13 ms
-  per frame.
+  16); object `BuildRenderBuffers` remaining: plain `mesh` block-vector
+  copy was removed on the direct path by `005416a8` (round 22
+  direct-capable `BuildMeshBatches` mean 60.92 -> 38.41 ms, non-fill
+  AddMesh work 39.02 -> 15.37 ms; staging fill itself unchanged at
+  ~3.5 ms `.d` and ~18-20 ms `o`, page-fault dominated), `idx` 7.10 ms,
+  skinned conversion and weighted remap still
+  on the old path and the round-20 skinned loop 1.53 ms / 22,795 verts
+  with weighted remap 2.27 ms / 30 calls; static-buffer allocation
+  remaining `malloc` 21.26 ms / 16,538 buffers (147.9 MB) in region
+  preparation; `PrepareRegionArea` non-texture work (block reads, mesh
+  reads, terrain atlas fill); shared `GFXFileManager.dll` read path
+  (loading screens ~31-38 ms read each; needs approval);
+  `SDDJRecord::nSize` correctness; cell rasterize/acquire (~15 ms),
+  steady render 3D ~46 ms and 2D ~13 ms per frame.
 
 ## 8. Explicitly untouched
 
