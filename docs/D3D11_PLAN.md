@@ -1821,7 +1821,94 @@ throughout.
   restored and hash-checked after both routes: exe `DF286212...`, DLL
   `1097CE40...`; DB restored to baseline and temporary `_mh1bak_*`
   backup tables dropped (0 remaining).
-- **Next Phase 2 targets (measured, not yet done):** route DDS path
+- **Phase 2 profile refresh (2027-01-02, temporary dx11-only
+  `Dx11Phase2Prof.h` timers, removed before commit):** the fixed route
+  (spawn Jangan, Hotan, Constantinople, Samarkand, Niya Remains, Lake
+  Forest pavilion, `/GoTown`) ran twice with the built dx11
+  `GFXFileManager.dll` `8D122CA2...` (unchanged by profiling) and
+  instrumented dx11 clients `0D6261FE...` (`p2a`) and
+  `3F45E3D3...` (`p2b`). Each run logged 19 `P2AREA` deltas after login
+  plus a `P2PRE` startup row (158 pre-area DDS calls, 46.6 / 52.1 ms; 29
+  pre-area mesh loads, 1.3 / 1.0 ms). All 13 final captures were gold
+  707 in each run (transient retries included one 0-before-707 shot per
+  run: `lake_pavilion_pos` in `p2a`, `constantinople` in `p2b`), with
+  no new dump and no `dx11_shader_errors.log`. Installed client was
+  restored to exe `DF286212...` / DLL `1097CE40...`; character row was
+  restored to the DB baseline (position and `LastLogout`; inventory,
+  items and stats unchanged; 0 `_mh1bak_*` tables). `P2AREA` rows are
+  deltas between `PrepareRegionArea` completions, so they include work
+  between areas; timers nest (LDJ contains DDS and stream reads, mesh
+  build contains the texture acquire, `BuildRenderBuffers` contains
+  batch/convert/fill phases). All numbers below are post-login route
+  totals, A / B:
+  - **Texture pipeline:** `LoadJmxDdjTextureFromFileSystem` 1,725.4 /
+    1,647.2 ms over 9,683 / 9,644 calls (cache hits 2,077 / 2,038;
+    misses 7,606 both), plus worker batches 76.7 / 77.2 ms / 96 loads
+    (3 hits, 93 misses). `CreateFromDDS` was 1,384.7 / 1,336.2 ms,
+    8,689 / 8,651 calls, 356.7 / 355.4 MB input: GPU create 830.6 /
+    774.8 ms (60.0% / 58.0%), `UpdateSubresource` 275.3 / 289.7 ms /
+    1,819 calls / 362.6 MB (19.9% / 21.7%), decode 179.0 / 171.7 ms /
+    1,656 calls / 87.68M px (12.9% / 12.8%), SRV 46.8 / 43.2, GPU mips
+    15.0 / 16.9 ms (1,680), CPU half 8.9 / 11.4, single NPOT path 3.5 /
+    2.7 (stretch 3.2 / 2.5), remaining header/palette/loop ~25.7 ms
+    both. Direct create-with-data was 6,994 / 6,956 calls / 290.2 /
+    288.9 MB (80.5% / 80.4% of calls); 1,695 calls were non-direct both
+    runs (1,680 GPU-mip calls plus 15 CPU-built chains supplying the
+    other 139 `UpdateSubresource` calls). Outside `CreateFromDDS`:
+    archive stream reads 202.9 / 195.6 ms / 6,609 / 6,610 calls / 274.2
+    / 274.3 MB, open 45.2 / 41.7 ms, header 39.9 / 36.6 ms, cache lookup
+    32.9 / 34.2 ms.
+  - **Static buffers:** `CD3D11Buffer::Realize` was 490.8 / 482.8 ms
+    (`CreateBuffer` 487.7 / 479.6) over 5,325 / 5,310 calls / 51.1 /
+    51.0 MB in the inter-area deltas (rows 11-19, first binds after
+    teleports). Staging churn: 29,403 / 29,375 static creates (28.1 /
+    26.5 ms) and 24,794 / 24,763 releases (21.0 / 28.6 ms);
+    `AllocStaticBytes` 22,156 / 22,123 pool hits (4.3 / 4.0 ms, 148.0 /
+    147.8 MB) vs 7,247 / 7,252 misses (16.7 / 15.9 ms, 105.0 / 104.3 MB
+    incl. 272-275 big); `FreeStaticBytes` 24,159-24,187 cached vs
+    604-607 uncached (uncached 3.8 / 12.7 ms variance); staging cache
+    peak 33,554,432 B; static lock 0.9 / 1.1 ms, unlock 21.9 / 8.8 ms
+    (156 / 175 uploads, 19.3 / 6.3 ms; 32,078-32,130 no-ops before
+    realize).
+  - **Mesh load:** `CPrimMesh::OnQueryName` 575.2 / 543.4 ms over 5,753
+    / 5,700 calls, of which 301.0 / 282.6 ms is nested
+    `EnsureVertexBuffer` texture acquire (`AcquirePrimitive(4, ...)`,
+    1,125 calls both), leaving 274.2 / 260.9 ms pure mesh load: open
+    35.5 / 34.3, header 58.7 / 56.8, `ReadMeshData` 152.9 / 145.2
+    (vertex read 128.8 / 122.8: 44-byte read 59.0 / 56.3 ms over 4,628
+    / 4,575 calls / 1.70M / 1.67M verts / 74.8 / 73.6 MB; 52-byte read
+    17.2 / 17.3 ms over 1,125 calls / 325,985 verts / 17.0 MB; reserve
+    15.8 / 14.5 + fill 33.2 / 31.2; skin 3.1 / 2.8; triangles 12.7 /
+    11.8; cloth 1.1 / 1.0), nav 0.1-0.2, close 1.8 / 1.6, build outside
+    texture acquire 20.3 / 18.5 (LOD 17.3 / 15.4, skinned LOD 1.9 / 1.9,
+    cloth 0.2 / 0.3); the listed parts leave ~4.4-4.9 ms base overhead.
+  - **Render-buffer build:** `BuildRenderBuffers` 151.0 / 144.4 ms over
+    13,515 / 13,509 calls but 1,450 / 1,441 real builds (29 pre-area):
+    mesh batches 93.7 / 88.1 (loop/AddMesh 62.4 / 59.2), lightmap
+    batches 24.3 / 23.0, index buffers 14.0 / 14.7, batch teardown 13.6
+    / 13.0. `AddMesh` 72.9 / 68.9 includes `BuildFaceDataAndLods` 60.9 /
+    57.5: LOD remap 36.3 / 34.6 ms for only 144 calls (~250 us/call),
+    non-LOD convert 17.8 / 16.6 ms over 5,565 / 5,512 calls. Vertex
+    fills: template 7.6 / 7.7 ms (305 calls, 380,283 verts, 15.2 MB),
+    direct 29.9 / 27.4 ms (975 / 966 calls, 52.8 / 52.0 MB), copy phase
+    30.3 / 27.9 ms.
+  - **Refreshed ranked Phase 2 targets:** (1) texture create/upload/
+    decode (1.34-1.38 s per route; GPU create and `UpdateSubresource`
+    dominate, with 1,680 GPU-mip and 1,695 non-direct calls); (2)
+    static-buffer GPU realization (483-491 ms) plus staging churn
+    (combined create/release/lock/unlock 65-72 ms; cache at its 32 MiB
+    cap with 604-607 uncached frees); (3) pure mesh load 261-274 ms
+    (open+header 91-94, `ReadMeshData` 145-153, vertex read 123-129);
+    (4) `BuildRenderBuffers` 144-151 ms, concentrated in the 144-call
+    LOD remap (34.6-36.3 ms) and direct vertex fill (27-30 ms).
+  - **Cleanup validation:** after removing `Dx11Phase2Prof.h` and all
+    temporary timers, clean dx11 rebuild `A12DDB22...` (DLL
+    `8D122CA2...`, no `P2AREA`/`P2PRE` string) and standalone
+    renderer-test rebuilds passed `D3D11RendererTest`, `D3D11StateTest`,
+    `D3D11EffectsTest` (26/26) and `DDJPayloadCacheTest`; no production
+    source changed.
+- **Superseded Phase 2 targets (round-19/25 measurements, kept for
+  history; see the 2027-01-02 refresh above):** route DDS path
   round-19 split was `CreateFromDDS` 639.64 ms / 2,447 calls (create
   297.07 incl. 1,572 direct uploads, 875 GPU-mip top-level uploads
   169.78 ms / 250,937,344 bytes, DXT decode 141.31 ms / 863 decodes /
