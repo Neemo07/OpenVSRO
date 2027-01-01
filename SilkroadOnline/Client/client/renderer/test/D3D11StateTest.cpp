@@ -538,6 +538,38 @@ static void CheckTextures(CD3D11StateMgr& states)
         dxt1EdgeTex->Release();
     }
 
+    // A 5 x 5 DXT1 with two stored mip levels still rounds up to 8 x 8 and rebuilds a full chain
+    // from the stretched top level (Niya Remains has 248 x 256 DXT1 ruin textures with 9 levels).
+    DWORD dxt1NpotMipped[32 + 12] = { 0x20534444, 124, 0, 5, 5 };
+    dxt1NpotMipped[7] = 2;
+    dxt1NpotMipped[1 + 19] = 4;
+    dxt1NpotMipped[1 + 20] = D3DFMT_DXT1;
+    for (int block = 0; block < 4; ++block)
+    {
+        dxt1NpotMipped[32 + 2 * block] = edgeColors[block];
+        dxt1NpotMipped[32 + 2 * block + 1] = 0;
+    }
+    dxt1NpotMipped[32 + 8] = 0x0000f800;      // stored level 1 is discarded
+    dxt1NpotMipped[32 + 9] = 0;
+    CD3D11Texture* dxt1NpotMippedTex = CD3D11Texture::CreateFromDDS(g_device, dxt1NpotMipped,
+                                                                   sizeof(dxt1NpotMipped), true);
+    CHECK(dxt1NpotMippedTex != NULL && dxt1NpotMippedTex->Format() == D3DFMT_A8R8G8B8);
+    CHECK(dxt1NpotMippedTex && dxt1NpotMippedTex->Width() == 8 && dxt1NpotMippedTex->Height() == 8);
+    CHECK(dxt1NpotMippedTex && dxt1NpotMippedTex->GetLevelCount() == 4);
+    if (dxt1NpotMippedTex)
+    {
+        D3DLOCKED_RECT locked;
+        CHECK(SUCCEEDED(dxt1NpotMippedTex->Lock(&locked, NULL)));
+        const DWORD* row = reinterpret_cast<const DWORD*>(locked.pBits);
+        CHECK(row[0] == 0xffff0000);
+        CHECK(row[7] == 0xff00ff00);
+        row = reinterpret_cast<const DWORD*>(static_cast<const BYTE*>(locked.pBits) + 7 * locked.Pitch);
+        CHECK(row[0] == 0xff0000ff);
+        CHECK(row[7] == 0xffffffff);
+        dxt1NpotMippedTex->Unlock();
+        dxt1NpotMippedTex->Release();
+    }
+
     // 5 x 5 DXT3 with the same colours and alpha nibbles 1, 2, 3, 4 in the four blocks checks the
     // partial alpha edge blocks too.
     DWORD dxt3Edge[32 + 16] = { 0x20534444, 124, 0, 5, 5 };

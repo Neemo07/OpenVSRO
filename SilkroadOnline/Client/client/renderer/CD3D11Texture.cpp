@@ -567,7 +567,7 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
     if (!width || !height || !depth || width > limit || height > limit || depth > limit ||
         (cube && width != height))
         return NULL;
-    const UINT fileLevels = header[DDS_MIPCOUNT] ? header[DDS_MIPCOUNT] : 1;
+    UINT fileLevels = header[DDS_MIPCOUNT] ? header[DDS_MIPCOUNT] : 1;
     UINT largest = width > height ? width : height;
     if (depth > largest)
         largest = depth;
@@ -612,9 +612,10 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
     // A8R8G8B8 instead.
     std::vector<DWORD> decoded;
     // D3DX's default loads also round a 2D image's sides up to powers of two and stretch it; the game
-    // rejects a material texture without that (some are 252 wide).
+    // rejects a material texture without that (some are 252 wide, and a Niya Remains texture is
+    // 248 x 256 with stored mips). D3DX rebuilds the chain from the stretched top level.
     const UINT wide = PowerOfTwo(width), high = PowerOfTwo(height);
-    if (fullMipChain && !cube && !volume && fileLevels == 1 && (wide != width || high != height))
+    if (fullMipChain && !cube && !volume && (wide != width || high != height))
     {
         std::vector<DWORD> texels(static_cast<size_t>(width) * height);
         if (blockSide == 4)
@@ -650,6 +651,7 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
         convertBytes = 0;
         source = reinterpret_cast<const BYTE*>(&decoded[0]);
         left = decoded.size() * 4;
+        fileLevels = 1;
         MapFormat(format, &dxgi, &blockSide, &blockBytes);
     }
     else if (fullMipChain && !cube && !volume && fileLevels == 1 && fullChain > 1 && blockSide == 4)
