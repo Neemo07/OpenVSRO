@@ -656,7 +656,15 @@ void CRTGeometry::BuildMaterialCoverage()
                     if (primitive->HasClothData())
                         nIndices = 3 * static_cast<int>(primitive->m_vec6a.size());     // cloth: the 6-byte triangles
                     else
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+                        if (primitive->m_wideVec[variant].empty()
+                            && primitive->LodLevelIsBaseTriangleList(variant))
+                            nIndices = 3 * static_cast<int>(primitive->m_vec6a.size());
+                        else
+                            nIndices = static_cast<int>(primitive->m_wideVec[variant].size());
+#else
                         nIndices = static_cast<int>(primitive->m_wideVec[variant].size()); // the level's WORD indices
+#endif
 
                     if (mesh->m_field10)          // enabled: extend the current run
                     {

@@ -459,15 +459,23 @@ void CPrimMesh::BuildLodIndices()
     int vertexCount   = VertexCount();
     int triangleCount = (int)m_vec6a.size();
 #ifdef OPENVSRO_CLIENT_RENDERER_DX11
-    m_wideVec[0].resize(3 * triangleCount);
-    if (triangleCount > 0)
-        memcpy(&m_wideVec[0][0], &m_vec6a[0], (size_t)triangleCount * sizeof(Elem6));
-
-    for (int lod = 1; lod < 5; ++lod)
+    // Full-triangle-list levels are left empty rather than allocating and duplicating m_vec6a:
+    // MeshDataBlock copies the previous remapped level for an empty level, and CRTGeometry asks
+    // LodLevelIsBaseTriangleList for its index count.
+    m_wideVec[0].clear();
+    if (LodLevelIsBaseTriangleList(1))
     {
-        float f   = (4.0f - lod) * 0.25f;
-        int   cut = vertexCount - (int)((1.0 - f) * (double)m_field7C);
-        BuildLodIndexLevel(m_wideVec[lod], m_vec6a, m_vec44, triangleCount, cut);
+        for (int lod = 1; lod < 5; ++lod)
+            m_wideVec[lod].clear();
+    }
+    else
+    {
+        for (int lod = 1; lod < 5; ++lod)
+        {
+            float f   = (4.0f - lod) * 0.25f;
+            int   cut = vertexCount - (int)((1.0 - f) * (double)m_field7C);
+            BuildLodIndexLevel(m_wideVec[lod], m_vec6a, m_vec44, triangleCount, cut);
+        }
     }
 #else
     m_wideVec[0].resize(3 * triangleCount);
@@ -511,15 +519,20 @@ void CPrimMesh::BuildSkinnedLodIndices()
     int vertexCount   = VertexCount();
     int triangleCount = (int)m_vec6a.size();
 #ifdef OPENVSRO_CLIENT_RENDERER_DX11
-    m_wideVec[0].resize(3 * triangleCount);
-    if (triangleCount > 0)
-        memcpy(&m_wideVec[0][0], &m_vec6a[0], (size_t)triangleCount * sizeof(Elem6));
-
-    for (int lod = 1; lod < 5; ++lod)
+    m_wideVec[0].clear();
+    if (LodLevelIsBaseTriangleList(1))
     {
-        float f   = (4.0f - lod) * 0.25f;
-        int   cut = vertexCount - (int)((1.0 - f) * (double)m_field7C);
-        BuildLodIndexLevel(m_wideVec[lod], m_vec6a, m_vec52, triangleCount, cut);
+        for (int lod = 1; lod < 5; ++lod)
+            m_wideVec[lod].clear();
+    }
+    else
+    {
+        for (int lod = 1; lod < 5; ++lod)
+        {
+            float f   = (4.0f - lod) * 0.25f;
+            int   cut = vertexCount - (int)((1.0 - f) * (double)m_field7C);
+            BuildLodIndexLevel(m_wideVec[lod], m_vec6a, m_vec52, triangleCount, cut);
+        }
     }
 #else
     m_wideVec[0].resize(3 * triangleCount);
@@ -556,6 +569,19 @@ void CPrimMesh::BuildSkinnedLodIndices()
     }
 #endif
 }
+
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+bool CPrimMesh::LodLevelIsBaseTriangleList(int nVariant) const
+{
+    if (nVariant == 0)
+        return true;
+    if (m_field7C != 0)
+        return false;
+    if (m_dwVertexFlags & 0x400)
+        return VertexCount() >= static_cast<int>(m_vec52.size());
+    return VertexCount() >= static_cast<int>(m_vec44.size());
+}
+#endif
 
 // 0xC1AF60. Per-vertex bounds: min == max == the vertex position (the original writes the position
 // into the max triple, then copies it into the min triple).
