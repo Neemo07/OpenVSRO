@@ -5,6 +5,11 @@
 #include "CGlobalObj.h"           // g_GlobalObj.m_nMaxSkinBones / m_nMaxBoneInfluences
 #include "BSLib/BSDebug.h"        // BSAssertDialog (0x49E490)
 #include <intrin.h>               // __debugbreak
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+#include <string.h>               // memcpy
+static_assert(sizeof(MeshDataBlock::MeshVertex) == offsetof(CPrimMesh::Elem44, field32),
+              "MeshVertex matches the leading fields of Elem44");
+#endif
 
 // 0x01113528 "S00062" (static initialiser 0xD793D0).
 CMemPool<0x5330303036320000ui64, MeshDataBlock, 1000, 1> g_poolMeshDataBlock;
@@ -343,9 +348,9 @@ int MeshDataBlock::ConvertMeshVerticesAndPalette(CRTBranch* pBranch, CPrimMesh* 
         {
             vertices.resize(nOld + nAdd);
             MeshVertex* pOut = vertices.data() + nOld;
-            for (LVector<CPrimMesh::Elem44>::Type::const_iterator it = pMesh->m_vec44.begin();
-                 it != pMesh->m_vec44.end(); ++it, ++pOut)
-                CopyMeshVertex(*it, pOut);
+            const CPrimMesh::Elem44* pSrc = pMesh->m_vec44.data();
+            for (size_t i = 0; i < nAdd; ++i, ++pOut, ++pSrc)
+                memcpy(pOut, pSrc, sizeof(MeshVertex));
         }
 #else
         for (LVector<CPrimMesh::Elem44>::Type::const_iterator it = pMesh->m_vec44.begin();
@@ -361,6 +366,23 @@ int MeshDataBlock::ConvertMeshVerticesAndPalette(CRTBranch* pBranch, CPrimMesh* 
     // Every triangle corner rebased onto the block.
     LVector<WORD>::Type& vecIndices = pFace->avecLodIndices[0];
     size_t nSlot = 0;
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+    WORD* pIndices = vecIndices.data();
+    const CPrimMesh::Elem6* pTriangles = pMesh->m_vec6a.data();
+    const size_t nTriangles = pMesh->m_vec6a.size();
+    for (size_t i = 0; i < nTriangles; ++i)
+    {
+        const short anCorner[3] = { static_cast<short>(pTriangles[i].a), static_cast<short>(pTriangles[i].b),
+                                    static_cast<short>(pTriangles[i].c) };
+        for (int k = 0; k < 3; ++k)
+        {
+            const int nVertexId = nBase + anCorner[k];
+            if (nVertexId >= 0x10000 && !BSAssertDialog(2530, kResObjectCpp, "nVID < 65536"))
+                __debugbreak();
+            pIndices[nSlot++] = static_cast<WORD>(nVertexId);
+        }
+    }
+#else
     for (LVector<CPrimMesh::Elem6>::Type::const_iterator it = pMesh->m_vec6a.begin(); it != pMesh->m_vec6a.end(); ++it)
     {
         const short anCorner[3] = { static_cast<short>(it->a), static_cast<short>(it->b), static_cast<short>(it->c) };
@@ -372,6 +394,7 @@ int MeshDataBlock::ConvertMeshVerticesAndPalette(CRTBranch* pBranch, CPrimMesh* 
             vecIndices[nSlot++] = static_cast<WORD>(nVertexId);
         }
     }
+#endif
     return static_cast<int>(pMesh->m_vec6a.size());
 }
 

@@ -35,6 +35,11 @@ public:
     // The block vertex formats (the vertex-buffer strides of CResObject's Create*VertexBuffer).
     struct MeshVertex                 // 32 bytes, from CPrimMesh::Elem44
     {
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+        // Every field is written from the source vertex after resize(); an empty default constructor
+        // keeps resize() from zero-filling the block first.
+        MeshVertex() {}
+#endif
         float pos[3];                 // +0x00
         float normal[3];              // +0x0C
         float uv[2];                  // +0x18
