@@ -6,7 +6,9 @@
 #include "SDDJRecord.h"
 #include "STextureLoadRequest.h"
 #include "GFXFileManager/FileManager.h"   // IFileManager
+#ifndef OPENVSRO_CLIENT_RENDERER_DX11
 #include <d3dx9.h>                         // D3DXIMAGE_INFO + the texture-from-memory creators
+#endif
 #include <stdlib.h>                        // malloc / free (operator new maps to malloc in this CRT)
 
 // Assert / log helpers (static-linked in the exe).
@@ -371,9 +373,20 @@ GfxTexture* CTextureLoadingManager::CreateTextureFromDDJStream(GfxDevice* pDev, 
     if (nLen == 0)
         return NULL;
 
-    DWORD dwType = pRecord->dwResourceType;                // D3DRESOURCETYPE tag
     BYTE* pData  = pRecord->abyImage;                      // image bytes after the size + type dwords
 
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+    // CreateFromDDS validates the DDS header itself; D3DX image info is unused here.
+    GfxTexture* pTex = CD3D11Texture::CreateFromDDS(pDev, pData, nLen, bFlag != FALSE, false);
+    if (!pTex)
+    {
+        char szName[512];
+        pFM->GetFileName(hFile, szName, 512);             // slot 34
+        BSDebugOutput("DDJCreateTextureHForMThread Error - %s", szName);
+    }
+    return pTex;
+#else
+    DWORD dwType = pRecord->dwResourceType;                // D3DRESOURCETYPE tag
     D3DXIMAGE_INFO info = { 0, 0, 0, 1, D3DFMT_DXT1, D3DRTYPE_TEXTURE, D3DXIFF_DDS };
     if (FAILED(D3DXGetImageInfoFromFileInMemory(pData, nLen, &info)))
     {
@@ -385,10 +398,6 @@ GfxTexture* CTextureLoadingManager::CreateTextureFromDDJStream(GfxDevice* pDev, 
 
     GfxTexture* pTex = NULL;
     HRESULT hr = E_FAIL;
-#ifdef OPENVSRO_CLIENT_RENDERER_DX11
-    pTex = CD3D11Texture::CreateFromDDS(pDev, pData, nLen, bFlag != FALSE, false);
-    hr = pTex ? S_OK : E_FAIL;
-#else
     switch (dwType)
     {
     case D3DRTYPE_TEXTURE:        // 3
@@ -408,8 +417,8 @@ GfxTexture* CTextureLoadingManager::CreateTextureFromDDJStream(GfxDevice* pDev, 
     default:
         return NULL;
     }
-#endif
     return SUCCEEDED(hr) ? pTex : NULL;
+#endif
 }
 
 // 0xB88420

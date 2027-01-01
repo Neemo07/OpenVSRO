@@ -3,7 +3,9 @@
 #include "client/renderer/GfxTexture.h"
 #include "GFXFileManager/FileManager.h"   // IFileManager
 #include <string.h>                        // memcmp
+#ifndef OPENVSRO_CLIENT_RENDERER_DX11
 #include <d3dx9.h>                         // D3DXIMAGE_INFO + the texture-from-memory creators
+#endif
 #include "CDDJMem.h"
 #include "SDDJRecord.h"
 
@@ -53,6 +55,11 @@ GfxTexture* CreateTextureFromDDJStream(GfxDevice* pDevice, IFileManager* pFM, HA
     if ( pRecord->GetImageSize() == 0 )
         return NULL;
 
+#ifdef OPENVSRO_CLIENT_RENDERER_DX11
+    // CreateFromDDS validates the DDS header itself; D3DX image info is unused here.
+    // bFlag asks for what D3DX does by default: a full mip chain.
+    return CD3D11Texture::CreateFromDDS(pDevice, pRecord->abyImage, pRecord->GetImageSize(), bFlag != FALSE);
+#else
     D3DXIMAGE_INFO info = { 0, 0, 0, 1, D3DFMT_DXT1, D3DRTYPE_TEXTURE, D3DXIFF_DDS };
     if ( FAILED(D3DXGetImageInfoFromFileInMemory(pRecord->abyImage, pRecord->GetImageSize(), &info)) )
     {
@@ -62,11 +69,6 @@ GfxTexture* CreateTextureFromDDJStream(GfxDevice* pDevice, IFileManager* pFM, HA
 
     GfxTexture* pTexture;
     HRESULT hr;
-#ifdef OPENVSRO_CLIENT_RENDERER_DX11
-    // bFlag asks for what D3DX does by default: a full mip chain.
-    pTexture = CD3D11Texture::CreateFromDDS(pDevice, pRecord->abyImage, pRecord->GetImageSize(), bFlag != FALSE);
-    hr = pTexture ? S_OK : E_FAIL;
-#else
     switch ( pRecord->dwResourceType )
     {
     case D3DRTYPE_TEXTURE:
@@ -89,10 +91,10 @@ GfxTexture* CreateTextureFromDDJStream(GfxDevice* pDevice, IFileManager* pFM, HA
     default:
         return NULL;
     }
-#endif
     if ( FAILED(hr) )
         return NULL;
     return pTexture;
+#endif
 }
 
 // 0xB8C740
