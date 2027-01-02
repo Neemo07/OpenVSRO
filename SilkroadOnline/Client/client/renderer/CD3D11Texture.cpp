@@ -3,6 +3,10 @@
 #include <d3d9.h>
 #include <stdlib.h>
 #include <string.h>
+#include <functional>
+#include <map>
+#include <string>
+#include <utility>
 #include <vector>
 #include <emmintrin.h>
 #include <intrin.h>
@@ -463,9 +467,322 @@ namespace
     }
 }
 
+namespace
+{
+    // Bounded cache of immutable 2D GPU textures keyed by packed record. The 128 KiB entry cap
+    // keeps the repeated small textures; the 128 MiB budget holds the route working set without
+    // LRU eviction churn. A wrapper that unlocks after a write detaches first (DetachShared).
+    const size_t kSharedTextureBudgetBytes = 128u * 1024u * 1024u;
+    const size_t kSharedTextureMaxEntryBytes = 128u * 1024u;
+
+    struct SharedTextureKey
+    {
+        ID3D11Device* pDevice;
+        const void* pOwner;
+        std::string path;
+        DWORD offset;
+        UINT flags;
+    };
+
+    struct SharedTextureKeyView
+    {
+        ID3D11Device* pDevice;
+        const void* pOwner;
+        const char* path;
+        DWORD offset;
+        UINT flags;
+    };
+
+    struct SharedTextureKeyLess
+    {
+        typedef void is_transparent;
+
+        bool operator()(const SharedTextureKey& a, const SharedTextureKey& b) const
+        {
+            if (a.pDevice != b.pDevice)
+                return std::less<ID3D11Device*>()(a.pDevice, b.pDevice);
+            if (a.pOwner != b.pOwner)
+                return std::less<const void*>()(a.pOwner, b.pOwner);
+            if (a.offset != b.offset)
+                return a.offset < b.offset;
+            if (a.flags != b.flags)
+                return a.flags < b.flags;
+            return a.path < b.path;
+        }
+
+        bool operator()(const SharedTextureKey& a, const SharedTextureKeyView& b) const
+        {
+            if (a.pDevice != b.pDevice)
+                return std::less<ID3D11Device*>()(a.pDevice, b.pDevice);
+            if (a.pOwner != b.pOwner)
+                return std::less<const void*>()(a.pOwner, b.pOwner);
+            if (a.offset != b.offset)
+                return a.offset < b.offset;
+            if (a.flags != b.flags)
+                return a.flags < b.flags;
+            return strcmp(a.path.c_str(), b.path) < 0;
+        }
+
+        bool operator()(const SharedTextureKeyView& a, const SharedTextureKey& b) const
+        {
+            if (a.pDevice != b.pDevice)
+                return std::less<ID3D11Device*>()(a.pDevice, b.pDevice);
+            if (a.pOwner != b.pOwner)
+                return std::less<const void*>()(a.pOwner, b.pOwner);
+            if (a.offset != b.offset)
+                return a.offset < b.offset;
+            if (a.flags != b.flags)
+                return a.flags < b.flags;
+            return strcmp(a.path, b.path.c_str()) < 0;
+        }
+    };
+
+    struct SharedTextureEntry
+    {
+        ID3D11Texture2D* pTexture;
+        ID3D11ShaderResourceView* pView;
+        size_t gpuBytes;
+        UINT width;
+        UINT height;
+        UINT levels;
+        D3DFORMAT format;
+        UINT blockSide;
+        UINT blockBytes;
+        UINT pitch;
+        DXGI_FORMAT dxgi;
+        ID3D11Device* pDevice;      // key fields, used to erase the map node on eviction
+        const void* pOwner;
+        const char* pPath;
+        DWORD offset;
+        UINT flags;
+        SharedTextureEntry* pPrev;
+        SharedTextureEntry* pNext;
+
+        SharedTextureEntry()
+            : pTexture(NULL), pView(NULL), gpuBytes(0), width(0), height(0), levels(0),
+              format(D3DFMT_UNKNOWN), blockSide(1), blockBytes(0), pitch(0), dxgi(DXGI_FORMAT_UNKNOWN),
+              pDevice(NULL), pOwner(NULL), pPath(NULL), offset(0), flags(0), pPrev(NULL), pNext(NULL)
+        {
+        }
+    };
+
+    typedef std::map<SharedTextureKey, SharedTextureEntry, SharedTextureKeyLess> SharedTextureMap;
+
+    class CSharedTextureCache
+    {
+    public:
+        CSharedTextureCache()
+            : m_budgetBytes(kSharedTextureBudgetBytes), m_maxEntryBytes(kSharedTextureMaxEntryBytes),
+              m_committedBytes(0), m_pHead(NULL), m_pTail(NULL)
+        {
+            InitializeCriticalSection(&m_cs);
+        }
+
+        bool TryGet(const SharedTextureKeyView& key, SharedTextureEntry* pOut)
+        {
+            EnterCriticalSection(&m_cs);
+            SharedTextureMap::iterator it = m_entries.find(key);
+            if (it == m_entries.end())
+            {
+                LeaveCriticalSection(&m_cs);
+                return false;
+            }
+            SharedTextureEntry& entry = it->second;
+            *pOut = entry;
+            pOut->pPrev = pOut->pNext = NULL;
+            pOut->pTexture->AddRef();
+            pOut->pView->AddRef();
+            if (entry.pPrev)
+            {
+                Unlink(&entry);
+                PushFront(&entry);
+            }
+            LeaveCriticalSection(&m_cs);
+            return true;
+        }
+
+        bool Insert(const SharedTextureKeyView& view, ID3D11Texture2D* pTexture,
+                    ID3D11ShaderResourceView* pView, size_t gpuBytes, UINT width, UINT height,
+                    UINT levels, D3DFORMAT format, UINT blockSide, UINT blockBytes, UINT pitch,
+                    DXGI_FORMAT dxgi)
+        {
+            if (!pTexture || !pView || !view.pDevice || !view.path || gpuBytes == 0 ||
+                gpuBytes > m_maxEntryBytes)
+                return false;
+
+            SharedTextureKey key;
+            key.pDevice = view.pDevice;
+            key.pOwner = view.pOwner;
+            key.offset = view.offset;
+            key.flags = view.flags;
+            try
+            {
+                key.path.assign(view.path);
+            }
+            catch (...)
+            {
+                return false;
+            }
+
+            EnterCriticalSection(&m_cs);
+            if (m_entries.find(view) != m_entries.end())
+            {
+                LeaveCriticalSection(&m_cs);
+                return false;
+            }
+            SharedTextureEntry entry;
+            entry.pTexture = pTexture;
+            entry.pView = pView;
+            entry.gpuBytes = gpuBytes;
+            entry.width = width;
+            entry.height = height;
+            entry.levels = levels;
+            entry.format = format;
+            entry.blockSide = blockSide;
+            entry.blockBytes = blockBytes;
+            entry.pitch = pitch;
+            entry.dxgi = dxgi;
+            entry.pDevice = view.pDevice;
+            entry.pOwner = view.pOwner;
+            entry.offset = view.offset;
+            entry.flags = view.flags;
+            pTexture->AddRef();
+            pView->AddRef();
+            try
+            {
+                std::pair<SharedTextureMap::iterator, bool> inserted =
+                    m_entries.emplace(std::move(key), entry);
+                if (!inserted.second)
+                {
+                    pTexture->Release();
+                    pView->Release();
+                    LeaveCriticalSection(&m_cs);
+                    return false;
+                }
+                SharedTextureEntry& stored = inserted.first->second;
+                stored.pPath = inserted.first->first.path.c_str();
+                PushFront(&stored);
+            }
+            catch (...)
+            {
+                pTexture->Release();
+                pView->Release();
+                LeaveCriticalSection(&m_cs);
+                return false;
+            }
+            m_committedBytes += gpuBytes;
+            while (m_committedBytes > m_budgetBytes && m_pTail)
+                EvictTail();
+            LeaveCriticalSection(&m_cs);
+            return true;
+        }
+
+        void Clear()
+        {
+            EnterCriticalSection(&m_cs);
+            SharedTextureEntry* entry = m_pHead;
+            while (entry)
+            {
+                SharedTextureEntry* next = entry->pNext;
+                entry->pTexture->Release();
+                entry->pView->Release();
+                entry = next;
+            }
+            m_entries.clear();
+            m_pHead = NULL;
+            m_pTail = NULL;
+            m_committedBytes = 0;
+            LeaveCriticalSection(&m_cs);
+        }
+
+    private:
+        void PushFront(SharedTextureEntry* entry)
+        {
+            entry->pPrev = NULL;
+            entry->pNext = m_pHead;
+            if (m_pHead)
+                m_pHead->pPrev = entry;
+            else
+                m_pTail = entry;
+            m_pHead = entry;
+        }
+
+        void Unlink(SharedTextureEntry* entry)
+        {
+            if (entry->pPrev)
+                entry->pPrev->pNext = entry->pNext;
+            else
+                m_pHead = entry->pNext;
+            if (entry->pNext)
+                entry->pNext->pPrev = entry->pPrev;
+            else
+                m_pTail = entry->pPrev;
+            entry->pPrev = entry->pNext = NULL;
+        }
+
+        void EvictTail()
+        {
+            SharedTextureEntry* victim = m_pTail;
+            Unlink(victim);
+            const SharedTextureKeyView key = { victim->pDevice, victim->pOwner, victim->pPath,
+                                               victim->offset, victim->flags };
+            ID3D11Texture2D* pTexture = victim->pTexture;
+            ID3D11ShaderResourceView* pView = victim->pView;
+            const size_t gpuBytes = victim->gpuBytes;
+            SharedTextureMap::iterator it = m_entries.find(key);
+            if (it != m_entries.end())
+                m_entries.erase(it);
+            m_committedBytes -= gpuBytes;
+            pTexture->Release();
+            pView->Release();
+        }
+
+        CRITICAL_SECTION m_cs;
+        SharedTextureMap m_entries;
+        SharedTextureEntry* m_pHead;
+        SharedTextureEntry* m_pTail;
+        size_t m_budgetBytes;
+        size_t m_maxEntryBytes;
+        size_t m_committedBytes;
+    };
+
+    CSharedTextureCache& SharedTextureCache()
+    {
+        static CSharedTextureCache* s_pCache = new CSharedTextureCache();
+        return *s_pCache;
+    }
+
+    bool MakeSharedTextureView(ID3D11Device* device, const CD3D11TextureShareKey* pShare,
+                               bool fullMipChain, bool allowGpuMips, SharedTextureKeyView* pView)
+    {
+        if (!device || !pShare || !pShare->pszPath)
+            return false;
+        pView->pDevice = device;
+        pView->pOwner = pShare->pOwner;
+        pView->path = pShare->pszPath;
+        pView->offset = pShare->dwOffset;
+        pView->flags = (fullMipChain ? 1u : 0u) | (allowGpuMips ? 2u : 0u);
+        return true;
+    }
+
+    size_t SharedTextureBytes(UINT width, UINT height, UINT levels, UINT blockSide, UINT blockBytes)
+    {
+        size_t total = 0;
+        for (UINT level = 0; level < levels; ++level)
+        {
+            const UINT w = (width >> level) > 0 ? (width >> level) : 1;
+            const UINT h = (height >> level) > 0 ? (height >> level) : 1;
+            const UINT cols = (w + blockSide - 1) / blockSide;
+            const UINT rows = (h + blockSide - 1) / blockSide;
+            total += static_cast<size_t>(cols) * rows * blockBytes;
+        }
+        return total;
+    }
+}
+
 CD3D11Texture::CD3D11Texture()
     : m_references(1), m_lod(0), m_context(NULL), m_texture(NULL), m_view(NULL), m_target(NULL), m_volume(NULL), m_is2D(true),
-      m_lockOnDemand(false), m_deferred(false), m_levels(0), m_bits(NULL), m_width(0), m_height(0),
+      m_lockOnDemand(false), m_sharedTexture(false), m_deferred(false), m_levels(0), m_bits(NULL), m_width(0), m_height(0),
       m_pitch(0), m_blockSide(1), m_blockBytes(0), m_format(D3DFMT_UNKNOWN), m_dxgi(DXGI_FORMAT_UNKNOWN), m_locked(false)
 {
 }
@@ -547,7 +864,8 @@ CD3D11Texture* CD3D11Texture::CreateRenderTarget(ID3D11Device* device, UINT widt
 }
 
 CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* data, size_t size,
-                                            bool fullMipChain, bool allowGpuMips)
+                                            bool fullMipChain, bool allowGpuMips,
+                                            const CD3D11TextureShareKey* pShare)
 {
     const size_t headerBytes = 4 + DDS_HEADER_DWORDS * 4;
     if (!device || !data || size < headerBytes)
@@ -640,6 +958,32 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
     }
     const BYTE* source = static_cast<const BYTE*>(data) + headerBytes + paletteBytes;
     size_t left = size - headerBytes - paletteBytes;
+
+    SharedTextureKeyView cacheKey;
+    const bool cacheable = !cube && !volume &&
+        MakeSharedTextureView(device, pShare, fullMipChain, allowGpuMips, &cacheKey);
+    if (cacheable)
+    {
+        SharedTextureEntry cached;
+        if (SharedTextureCache().TryGet(cacheKey, &cached))
+        {
+            CD3D11Texture* result = new CD3D11Texture;
+            result->m_width = cached.width;
+            result->m_height = cached.height;
+            result->m_format = cached.format;
+            result->m_dxgi = cached.dxgi;
+            result->m_blockSide = cached.blockSide;
+            result->m_blockBytes = cached.blockBytes;
+            result->m_pitch = cached.pitch;
+            result->m_is2D = true;
+            result->m_lockOnDemand = true;
+            result->m_sharedTexture = true;
+            result->m_texture = cached.pTexture;
+            result->m_view = cached.pView;
+            device->GetImmediateContext(&result->m_context);
+            return result;
+        }
+    }
     // D3DX completes a DXT chain by decoding and compressing again; here the texture becomes
     // A8R8G8B8 instead.
     std::vector<DWORD> decoded;
@@ -883,6 +1227,14 @@ CD3D11Texture* CD3D11Texture::CreateFromDDS(ID3D11Device* device, const void* da
     }
     if (gpuMips)
         result->m_context->GenerateMips(result->m_view);
+    if (cacheable)
+    {
+        const size_t gpuBytes = SharedTextureBytes(width, height, levels, blockSide, blockBytes);
+        if (SharedTextureCache().Insert(cacheKey, result->m_texture, result->m_view, gpuBytes,
+                                        width, height, levels, format, blockSide, blockBytes,
+                                        result->m_pitch, dxgi))
+            result->m_sharedTexture = true;
+    }
     return result;
 }
 
@@ -1084,13 +1436,74 @@ ID3D11ShaderResourceView* CD3D11Texture::View() const
     return m_view;
 }
 
+bool CD3D11Texture::DetachShared()
+{
+    if (!m_texture || !m_context || !m_bits)
+        return false;
+    D3D11_TEXTURE2D_DESC desc;
+    m_texture->GetDesc(&desc);
+    ID3D11Device* device = NULL;
+    m_texture->GetDevice(&device);
+    if (!device)
+        return false;
+    ID3D11Texture2D* texture = NULL;
+    HRESULT hr = device->CreateTexture2D(&desc, NULL, &texture);
+    if (SUCCEEDED(hr) && texture)
+    {
+        m_context->CopyResource(texture, m_texture);
+        m_context->UpdateSubresource(texture, 0, NULL, m_bits, m_pitch, 0);
+        ID3D11ShaderResourceView* view = NULL;
+        if (m_lod == 0)
+            hr = device->CreateShaderResourceView(texture, NULL, &view);
+        else
+        {
+            D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc = {};
+            viewDesc.Format = desc.Format;
+            viewDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+            viewDesc.Texture2D.MostDetailedMip = m_lod;
+            viewDesc.Texture2D.MipLevels = desc.MipLevels > m_lod ? desc.MipLevels - m_lod : 1;
+            hr = device->CreateShaderResourceView(texture, &viewDesc, &view);
+        }
+        if (SUCCEEDED(hr) && view)
+        {
+            if (m_view)
+                m_view->Release();
+            m_texture->Release();
+            m_texture = texture;
+            m_view = view;
+            m_sharedTexture = false;
+            device->Release();
+            return true;
+        }
+        if (view)
+            view->Release();
+        texture->Release();
+    }
+    device->Release();
+    return false;
+}
+
 HRESULT CD3D11Texture::Unlock()
 {
     if (!m_locked)
         return E_UNEXPECTED;
     // A deferred texture uploads its copy once when first used.
     if (m_texture)
+    {
+        // A shared DDS texture becomes private before this write so other holders keep the
+        // published contents.
+        if (m_sharedTexture && !DetachShared())
+        {
+            m_locked = false;
+            return E_FAIL;
+        }
         m_context->UpdateSubresource(m_texture, 0, NULL, m_bits, m_pitch, 0);
+    }
     m_locked = false;
     return S_OK;
+}
+
+void CD3D11Texture::ClearSharedCache()
+{
+    SharedTextureCache().Clear();
 }

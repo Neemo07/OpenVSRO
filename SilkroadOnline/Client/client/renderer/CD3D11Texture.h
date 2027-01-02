@@ -4,6 +4,18 @@
 #include <d3d9types.h>      // D3DFORMAT: the client and its DDJ files name texel formats this way
 #include <d3d11.h>
 
+// Identifies an immutable packed texture record so repeated 2D loads can share one GPU texture.
+// pOwner is the IFileManager (or another owner pointer), pszPath the archive member and dwOffset
+// the record offset inside it. The bytes at that key must not change while the process runs.
+// Cache entries are bounded by the texture's GPU bytes; a Lock/Unlock write copies the texture
+// first, and each wrapper owns its SRV so SetLOD stays per wrapper.
+struct CD3D11TextureShareKey
+{
+    const void* pOwner;
+    const char* pszPath;
+    DWORD       dwOffset;
+};
+
 // The D3D11 counterpart of the texture operations in GfxTexture.h: a managed-pool style 2D texture.
 // The client locks a texture at any time and expects the old texels to still be there; Unlock uploads
 // them back. Empty textures keep a system-memory copy from creation and only create the D3D11
@@ -27,7 +39,10 @@ public:
     // R5G6B5 chain becomes X8R8G8B8; not for other 16-bit formats). NULL for unknown formats and
     // truncated data.
     static CD3D11Texture* CreateFromDDS(ID3D11Device* device, const void* data, size_t size,
-                                        bool fullMipChain = false, bool allowGpuMips = true);
+                                        bool fullMipChain = false, bool allowGpuMips = true,
+                                        const CD3D11TextureShareKey* pShare = NULL);
+    // Drops the shared textures (the live wrappers keep their references).
+    static void ClearSharedCache();
     ULONG AddRef() { return InterlockedIncrement(&m_references); }
     void Release();
 
@@ -58,6 +73,7 @@ private:
     CD3D11Texture(const CD3D11Texture&);                // not defined
     CD3D11Texture& operator=(const CD3D11Texture&);     // not defined
     bool EnsureBits();                                  // top-level readback for a DDS texture
+    bool DetachShared();                                // private copy before writing a shared texture
     bool Realize() const;                               // create a deferred Create texture on first use
 
     LONG m_references;
@@ -69,6 +85,7 @@ private:
     ID3D11Texture3D* m_volume;
     bool m_is2D;
     bool m_lockOnDemand;        // DDS texture whose top level is copied from the GPU on first Lock
+    bool m_sharedTexture;       // m_texture/m_view are shared with the cache: detach before a write
     bool m_deferred;            // Create texture whose D3D11 object is made on first use
     UINT m_levels;              // mip levels passed to Create (0 = full chain)
     BYTE* m_bits;               // top level, m_pitch bytes per row of texels (DXT: of blocks)

@@ -78,6 +78,7 @@ namespace gfx
 
     void DestroyDevice()
     {
+        CD3D11Texture::ClearSharedCache();
         ReleaseTargets();
         g_gfxStates.Shutdown();
         s_backend.Shutdown();

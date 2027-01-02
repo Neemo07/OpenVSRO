@@ -10,8 +10,8 @@ class IFileManager;
 
 // Bounded CPU cache of compressed DDJ records (the nSize / dwResourceType / DDS bytes read from a
 // pack), shared by the main-thread and worker-thread loaders on the dx11 path. A hit returns the
-// record without opening or reading the archive; GPU textures are still created per load from the
-// cached bytes, so mutable GPU state (locks, LOD) is never shared.
+// record without opening or reading the archive. Main-thread loads may then share an immutable
+// GPU texture for repeated records (CD3D11Texture); a locked wrapper detaches before writing.
 //
 // Keys are (file manager, path, offset), where offset is the request's ddj offset (0 for a JMXV
 // file opened from the start). Entries are evicted least-recently-used and the budget is accounted

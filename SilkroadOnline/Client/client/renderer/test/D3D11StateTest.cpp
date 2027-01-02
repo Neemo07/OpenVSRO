@@ -809,6 +809,181 @@ static void CheckTextures(CD3D11StateMgr& states)
         volume->Release();
 }
 
+// Two loads of the same packed record share one immutable GPU texture. Each wrapper keeps its own
+// LOD view; a Lock/Unlock copy detaches the edited texture so other holders and the cache keep the
+// original contents.
+static void CheckSharedTextures(CD3D11StateMgr& states)
+{
+    const D3DVIEWPORT9 viewport = { 0, 0, kSize, kSize, 0.0f, 1.0f };
+    const float noBias = 0.0f, bias = 8.0f;
+
+    DWORD file[32 + 16] = { 0x20534444, 124, 0, 4, 4 };
+    file[1 + 19] = 0x41;
+    file[1 + 21] = 32;
+    file[1 + 22] = 0x00ff0000;
+    file[1 + 23] = 0x0000ff00;
+    file[1 + 24] = 0x000000ff;
+    file[1 + 25] = 0xff000000;
+    for (int i = 0; i < 16; ++i)
+        file[32 + i] = 0xffff0000;
+    const CD3D11TextureShareKey key = { &file, "shared/red", 0 };
+    CD3D11Texture* first = CD3D11Texture::CreateFromDDS(g_device, file, sizeof(file), false, true, &key);
+    CD3D11Texture* second = CD3D11Texture::CreateFromDDS(g_device, file, sizeof(file), false, true, &key);
+    CHECK(first != NULL && second != NULL);
+    if (first && second)
+    {
+        CHECK(first->Resource() == second->Resource());
+        states.ResetStates();
+        states.SetViewport(viewport);
+        states.Clear(D3DCLEAR_TARGET, 0xff000000, 1.0f, 0);
+        states.SetTexture(0, first);
+        Fill(states, 0xffffffff, true);
+        CHECK_PIXEL(32, 32, 0xff0000);
+        states.SetTexture(0, second);
+        Fill(states, 0xffffffff, true);
+        CHECK_PIXEL(32, 32, 0xff0000);
+
+        // A different record, offset or creation flag is a different texture.
+        const CD3D11TextureShareKey otherPath = { &file, "shared/red2", 0 };
+        const CD3D11TextureShareKey otherOffset = { &file, "shared/red", 4 };
+        CD3D11Texture* unique = CD3D11Texture::CreateFromDDS(g_device, file, sizeof(file), false, true,
+                                                              &otherPath);
+        CD3D11Texture* offset = CD3D11Texture::CreateFromDDS(g_device, file, sizeof(file), false, true,
+                                                              &otherOffset);
+        CD3D11Texture* chained = CD3D11Texture::CreateFromDDS(g_device, file, sizeof(file), true, true, &key);
+        CHECK(unique != NULL && unique->Resource() != first->Resource());
+        CHECK(offset != NULL && offset->Resource() != first->Resource());
+        CHECK(chained != NULL && chained->Resource() != first->Resource());
+        CHECK(chained && chained->GetLevelCount() == 3);
+
+        // Editing the first wrapper detaches it; the other wrapper and the cache keep red.
+        D3DLOCKED_RECT locked;
+        CHECK(SUCCEEDED(first->Lock(&locked, NULL)));
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x)
+                reinterpret_cast<DWORD*>(static_cast<BYTE*>(locked.pBits) + y * locked.Pitch)[x] = 0xff00ff00;
+        CHECK(SUCCEEDED(first->Unlock()));
+        CHECK(first->Resource() != second->Resource());
+        states.Clear(D3DCLEAR_TARGET, 0xff000000, 1.0f, 0);
+        states.SetTexture(0, first);
+        Fill(states, 0xffffffff, true);
+        CHECK_PIXEL(32, 32, 0x00ff00);
+        states.SetTexture(0, second);
+        Fill(states, 0xffffffff, true);
+        CHECK_PIXEL(32, 32, 0xff0000);
+        // A later load of the record still returns the unedited cached texture.
+        CD3D11Texture* third = CD3D11Texture::CreateFromDDS(g_device, file, sizeof(file), false, true, &key);
+        CHECK(third != NULL && third->Resource() == second->Resource());
+        // The reader sees its own original top level; its Unlock detaches without corrupting the cache.
+        if (third)
+        {
+            CHECK(SUCCEEDED(third->Lock(&locked, NULL)));
+            const DWORD* row = reinterpret_cast<const DWORD*>(locked.pBits);
+            CHECK(row[0] == 0xffff0000);
+            CHECK(SUCCEEDED(third->Unlock()));
+            CHECK(third->Resource() != second->Resource());
+            states.SetTexture(0, third);
+            Fill(states, 0xffffffff, true);
+            CHECK_PIXEL(32, 32, 0xff0000);
+            third->Release();
+        }
+        states.SetTexture(0, NULL);
+        first->Release();
+        unique->Release();
+        offset->Release();
+        chained->Release();
+
+        // Clearing the cache drops only its reference: a live wrapper still works, while a new
+        // load creates a fresh texture.
+        CD3D11Texture::ClearSharedCache();
+        CD3D11Texture* fresh = CD3D11Texture::CreateFromDDS(g_device, file, sizeof(file), false, true, &key);
+        CHECK(fresh != NULL && fresh->Resource() != second->Resource());
+        states.Clear(D3DCLEAR_TARGET, 0xff000000, 1.0f, 0);
+        states.SetTexture(0, second);
+        Fill(states, 0xffffffff, true);
+        CHECK_PIXEL(32, 32, 0xff0000);
+        states.SetTexture(0, NULL);
+        if (fresh)
+            fresh->Release();
+        second->Release();
+    }
+
+    // A texture over the per-entry byte cap is never shared.
+    static DWORD big[32 + 512 * 512];
+    memset(big, 0, sizeof(big));
+    big[0] = 0x20534444;
+    big[1] = 124;
+    big[3] = 512;
+    big[4] = 512;
+    big[1 + 19] = 0x41;
+    big[1 + 21] = 32;
+    big[1 + 22] = 0x00ff0000;
+    big[1 + 23] = 0x0000ff00;
+    big[1 + 24] = 0x000000ff;
+    big[1 + 25] = 0xff000000;
+    const CD3D11TextureShareKey bigKey = { &big, "shared/over-cap", 0 };
+    CD3D11Texture* bigFirst = CD3D11Texture::CreateFromDDS(g_device, big, sizeof(big), false, true, &bigKey);
+    CD3D11Texture* bigSecond = CD3D11Texture::CreateFromDDS(g_device, big, sizeof(big), false, true, &bigKey);
+    CHECK(bigFirst != NULL && bigSecond != NULL);
+    if (bigFirst && bigSecond)
+        CHECK(bigFirst->Resource() != bigSecond->Resource());
+    if (bigFirst)
+        bigFirst->Release();
+    if (bigSecond)
+        bigSecond->Release();
+
+    // LOD is per wrapper: lowering one view does not change the other wrapper sharing the texture.
+    DWORD mips[32 + 20] = { 0x20534444, 124, 0, 4, 4 };
+    mips[7] = 2;
+    mips[1 + 19] = 0x41;
+    mips[1 + 21] = 32;
+    mips[1 + 22] = 0x00ff0000;
+    mips[1 + 23] = 0x0000ff00;
+    mips[1 + 24] = 0x000000ff;
+    mips[1 + 25] = 0xff000000;
+    for (int i = 0; i < 16; ++i)
+        mips[32 + i] = 0xff202020;
+    for (int i = 0; i < 4; ++i)
+        mips[32 + 16 + i] = 0xffa0a0a0;
+    const CD3D11TextureShareKey mipKey = { &mips, "shared/mips", 0 };
+    CD3D11Texture* top = CD3D11Texture::CreateFromDDS(g_device, mips, sizeof(mips), false, true, &mipKey);
+    CD3D11Texture* low = CD3D11Texture::CreateFromDDS(g_device, mips, sizeof(mips), false, true, &mipKey);
+    CHECK(top != NULL && low != NULL);
+    if (top && low)
+    {
+        CHECK(top->Resource() == low->Resource());
+        states.ResetStates();
+        states.SetViewport(viewport);
+        states.SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
+        states.SetSamplerState(0, D3DSAMP_MIPMAPLODBIAS, *reinterpret_cast<const DWORD*>(&noBias));
+        states.SetTexture(0, top);
+        Fill(states, 0xffffffff, true);
+        CHECK_PIXEL(32, 32, 0x202020);
+        CHECK(low->SetLOD(1) == 0);
+        states.Clear(D3DCLEAR_TARGET, 0xff000000, 1.0f, 0);
+        states.SetTexture(0, low);
+        Fill(states, 0xffffffff, true);
+        CHECK_PIXEL(32, 32, 0xa0a0a0);
+        states.SetTexture(0, top);
+        Fill(states, 0xffffffff, true);
+        CHECK_PIXEL(32, 32, 0x202020);
+        CHECK(top->Resource() == low->Resource());
+        states.SetSamplerState(0, D3DSAMP_MIPMAPLODBIAS, *reinterpret_cast<const DWORD*>(&bias));
+        states.SetTexture(0, top);
+        Fill(states, 0xffffffff, true);
+        CHECK_PIXEL(32, 32, 0xa0a0a0);
+        CHECK(low->SetLOD(0) == 1);
+        states.SetSamplerState(0, D3DSAMP_MIPMAPLODBIAS, *reinterpret_cast<const DWORD*>(&noBias));
+        states.Clear(D3DCLEAR_TARGET, 0xff000000, 1.0f, 0);
+        states.SetTexture(0, low);
+        Fill(states, 0xffffffff, true);
+        CHECK_PIXEL(32, 32, 0x202020);
+        states.SetTexture(0, NULL);
+        top->Release();
+        low->Release();
+    }
+}
+
 int main()
 {
     D3D_FEATURE_LEVEL level;
@@ -1043,6 +1218,8 @@ int main()
     // Render to a texture and back, surface copies, cube maps, volumes and mip generation.
     CheckTargets(states);
     CheckTextures(states);
+    CheckSharedTextures(states);
+    CD3D11Texture::ClearSharedCache();
 
     // Unsupported vertex formats are refused.
     states.SetFVF(D3DFVF_XYZB2 | D3DFVF_NORMAL | D3DFVF_TEX1 | D3DFVF_LASTBETA_UBYTE4);
