@@ -2016,6 +2016,44 @@ throughout.
   small-read cache regression (+17 ms header); cell
   rasterize/acquire (~15 ms),
   steady render 3D ~46 ms and 2D ~13 ms per frame.
+- **Optimization (dx11 static GPU buffer reuse):** realized non-dynamic
+  `CD3D11Buffer` resources now come from a process-lifetime GPU pool keyed by
+  `(ID3D11DeviceContext*, bindFlags, length)` with exact-length matching,
+  entries up to 64 KiB, a 32 MiB committed cap, an intrusive LRU list and one
+  critical section. Reuse uploads the full system-memory copy with
+  `UpdateSubresource(buffer, 0, NULL, ...)`; dynamic buffers still release
+  directly. `CD3D11Buffer::ClearGpuPool` releases pooled references from
+  `GfxDevice::DestroyDevice`. Realized-buffer `Unlock` uploads the complete
+  `m_bytes` copy instead of a boxed range (the copy is always current and the
+  driver full-buffer upload is cheaper); `m_lockedOffset` is gone.
+- **Static-buffer profiling (interleaved fixed routes, temporary dx11-only
+  instrumentation removed before commit):** the microbenchmark showed
+  `CreateBuffer`+`Release` ~50 us for 144-6936 B versus 0.4-3.0 us for
+  `UpdateSubresource`. On the fixed route (spawn + 6 stops + `/GoTown`),
+  baseline `bufp_b1`/`bufp_b2` realized `5,322`/`5,339` buffers in
+  `456.1`/`472.6 ms` (`create` `454.6`/`471.0 ms`, ~85-88 us each); candidate
+  `bufp_c1`/`bufp_c2` realized `5,350`/`5,309` in `300.6`/`295.6 ms`, with
+  `2,611`/`2,583` pool hits in `31.2`/`30.7 ms` (~11.9 us each) and
+  `2,739`/`2,726` misses (~96 us each). Mean realize time `464.4 -> 298.1 ms`
+  (-166.3 ms, ~35.8%), while total route creates stayed `30,864-30,919`,
+  staging pool peak stayed 32 MiB, GPU pool peaked at the 32 MiB cap and ended
+  at ~16.6-16.8 MB; unlock uploads were 147-258 per run. All four profiling
+  runs completed the route with gold 707 captures and restored hashes.
+- **Static-buffer tests and clean routes:** `D3D11StateTest` adds
+  `CheckStaticPartialUpload` (partial write on a realized buffer preserves
+  bytes outside the locked range) and `CheckGpuBufferReuse` (same-kind/length
+  resource reuse, full-content overwrite, no sharing with live buffers,
+  vertex/index separation, `ClearGpuPool` with a live wrapper). Standalone
+  `D3D11StateTest`, `D3D11RendererTest` and `D3D11EffectsTest` (26 cases, 0
+  failures) passed. Clean dx11 build `70B7A272...` (DLL `8D122CA2...`
+  unchanged) route `buf_clean_11` completed all 13 captures at gold 707 (one
+  retry on `niya_remains`) with no new dump or `dx11_shader_errors.log`; clean
+  dx9 build `CA08414A...` (DLL `78E71287...`, unchanged from Step 2) route
+  `buf_clean_9` completed all 13 captures at gold 707 with no retries.
+  Installed client restored and verified `DF286212...` / `1097CE40...`; DB
+  restored to baseline (CharID 1, HP/MP 4323, level 77, inventory 109, items
+  28) and `_mh1bak_*` backup tables dropped. `git diff --check` and
+  `check_reinvention.py` clean.
 
 ## 8. Explicitly untouched
 
