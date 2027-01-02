@@ -204,6 +204,172 @@ static void CheckStaticPoolReuse()
     reused->Release();
 }
 
+// A partial write after the buffer is realized uploads the full updated copy while preserving the
+// bytes outside the locked range.
+static void CheckStaticPartialUpload(CD3D11StateMgr& states)
+{
+    Screen vertices[8];
+    Screen top[4], bottom[4];
+    Quad(top, 0, 0, 64, 32, 0xffff0000);
+    Quad(bottom, 0, 32, 64, 64, 0xffff0000);
+    memcpy(vertices, top, sizeof(top));
+    memcpy(vertices + 4, bottom, sizeof(bottom));
+
+    CD3D11Buffer* buffer = CD3D11Buffer::CreateVertexBuffer(g_device, sizeof(vertices), 0);
+    CHECK(buffer != NULL);
+    if (!buffer)
+        return;
+    void* bytes = NULL;
+    CHECK(SUCCEEDED(buffer->Lock(0, 0, &bytes, 0)));
+    memcpy(bytes, vertices, sizeof(vertices));
+    CHECK(SUCCEEDED(buffer->Unlock()));
+
+    states.ResetStates();
+    const D3DVIEWPORT9 viewport = { 0, 0, kSize, kSize, 0.0f, 1.0f };
+    states.SetViewport(viewport);
+    states.SetRenderState(D3DRS_ZENABLE, FALSE);
+    states.SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+    states.SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG2);
+    states.SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+    states.SetStreamSource(0, buffer, 0, sizeof(Screen));
+    states.Clear(D3DCLEAR_TARGET, 0xff000000, 1.0f, 0);
+    CHECK(SUCCEEDED(states.DrawPrimitive(D3DPT_TRIANGLEFAN, 0, 2)));
+    CHECK_PIXEL(32, 16, 0xff0000);
+
+    Screen green[4];
+    Quad(green, 0, 32, 64, 64, 0xff00ff00);
+    CHECK(SUCCEEDED(buffer->Lock(4 * sizeof(Screen), sizeof(green), &bytes, 0)));
+    memcpy(bytes, green, sizeof(green));
+    CHECK(SUCCEEDED(buffer->Unlock()));
+    states.Clear(D3DCLEAR_TARGET, 0xff000000, 1.0f, 0);
+    CHECK(SUCCEEDED(states.DrawPrimitive(D3DPT_TRIANGLEFAN, 4, 2)));
+    CHECK_PIXEL(32, 48, 0x00ff00);
+    states.Clear(D3DCLEAR_TARGET, 0xff000000, 1.0f, 0);
+    CHECK(SUCCEEDED(states.DrawPrimitive(D3DPT_TRIANGLEFAN, 0, 2)));
+    CHECK_PIXEL(32, 16, 0xff0000);
+
+    states.SetStreamSource(0, NULL, 0, 0);
+    buffer->Release();
+}
+
+// A released realized static buffer supplies the GPU resource for the next buffer of the same kind
+// and length; reuse replaces the old contents, live buffers never share, and clearing the pool keeps
+// live wrappers working.
+static void CheckGpuBufferReuse(CD3D11StateMgr& states)
+{
+    states.ResetStates();
+    const D3DVIEWPORT9 viewport = { 0, 0, kSize, kSize, 0.0f, 1.0f };
+    states.SetViewport(viewport);
+    states.SetRenderState(D3DRS_ZENABLE, FALSE);
+    states.SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+    states.SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG2);
+    states.SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+
+    void* bytes = NULL;
+    Screen q[4];
+    CD3D11Buffer* first = CD3D11Buffer::CreateVertexBuffer(g_device, sizeof(q), 0);
+    CHECK(first != NULL);
+    if (!first)
+        return;
+    Quad(q, 0, 0, 64, 64, 0xffff0000);
+    CHECK(SUCCEEDED(first->Lock(0, 0, &bytes, 0)));
+    memcpy(bytes, q, sizeof(q));
+    CHECK(SUCCEEDED(first->Unlock()));
+    states.SetStreamSource(0, first, 0, sizeof(Screen));
+    states.Clear(D3DCLEAR_TARGET, 0xff000000, 1.0f, 0);
+    CHECK(SUCCEEDED(states.DrawPrimitive(D3DPT_TRIANGLEFAN, 0, 2)));
+    CHECK_PIXEL(32, 32, 0xff0000);
+    ID3D11Buffer* firstResource = first->Resource();
+    states.SetStreamSource(0, NULL, 0, 0);
+    first->Release();
+
+    CD3D11Buffer* reused = CD3D11Buffer::CreateVertexBuffer(g_device, sizeof(q), 0);
+    CHECK(reused != NULL);
+    if (reused)
+    {
+        Quad(q, 0, 0, 64, 64, 0xff00ff00);
+        CHECK(SUCCEEDED(reused->Lock(0, 0, &bytes, 0)));
+        memcpy(bytes, q, sizeof(q));
+        CHECK(SUCCEEDED(reused->Unlock()));
+        states.SetStreamSource(0, reused, 0, sizeof(Screen));
+        states.Clear(D3DCLEAR_TARGET, 0xff000000, 1.0f, 0);
+        CHECK(SUCCEEDED(states.DrawPrimitive(D3DPT_TRIANGLEFAN, 0, 2)));
+        CHECK_PIXEL(32, 32, 0x00ff00);
+        CHECK(reused->Resource() == firstResource);
+
+        CD3D11Buffer* live = CD3D11Buffer::CreateVertexBuffer(g_device, sizeof(q), 0);
+        CHECK(live != NULL && live->Resource() != firstResource);
+        if (live)
+            live->Release();
+        states.SetStreamSource(0, NULL, 0, 0);
+        reused->Release();
+    }
+
+    const WORD indices[6] = { 0, 1, 2, 0, 2, 3 };
+    CD3D11Buffer* index = CD3D11Buffer::CreateIndexBuffer(g_device, sizeof(q), 0, D3DFMT_INDEX16);
+    CD3D11Buffer* vertex = CD3D11Buffer::CreateVertexBuffer(g_device, sizeof(q), 0);
+    CHECK(index != NULL && vertex != NULL);
+    if (index && vertex)
+    {
+        Quad(q, 0, 0, 64, 64, 0xff0000ff);
+        CHECK(SUCCEEDED(vertex->Lock(0, 0, &bytes, 0)));
+        memcpy(bytes, q, sizeof(q));
+        CHECK(SUCCEEDED(vertex->Unlock()));
+        CHECK(SUCCEEDED(index->Lock(0, sizeof(indices), &bytes, 0)));
+        memcpy(bytes, indices, sizeof(indices));
+        CHECK(SUCCEEDED(index->Unlock()));
+        states.SetStreamSource(0, vertex, 0, sizeof(Screen));
+        states.SetIndices(index);
+        states.Clear(D3DCLEAR_TARGET, 0xff000000, 1.0f, 0);
+        CHECK(SUCCEEDED(states.DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 4, 0, 2)));
+        CHECK_PIXEL(32, 32, 0x0000ff);
+        ID3D11Buffer* indexResource = index->Resource();
+        states.SetStreamSource(0, NULL, 0, 0);
+        states.SetIndices(NULL);
+        vertex->Release();
+        index->Release();
+
+        CD3D11Buffer* indexAgain = CD3D11Buffer::CreateIndexBuffer(g_device, sizeof(q), 0, D3DFMT_INDEX16);
+        CHECK(indexAgain != NULL && indexAgain->Resource() == indexResource);
+        if (indexAgain)
+            indexAgain->Release();
+        CD3D11Buffer* vertexAgain = CD3D11Buffer::CreateVertexBuffer(g_device, sizeof(q), 0);
+        CHECK(vertexAgain != NULL && vertexAgain->Resource() != indexResource);
+        if (vertexAgain)
+            vertexAgain->Release();
+    }
+
+    // Clearing the pool drops pooled references only: a live buffer keeps rendering.
+    CD3D11Buffer* kept = CD3D11Buffer::CreateVertexBuffer(g_device, sizeof(q), 0);
+    CD3D11Buffer* pooled = CD3D11Buffer::CreateVertexBuffer(g_device, sizeof(q), 0);
+    CHECK(kept != NULL && pooled != NULL);
+    if (kept && pooled)
+    {
+        Quad(q, 0, 0, 64, 64, 0xffff0000);
+        CHECK(SUCCEEDED(kept->Lock(0, 0, &bytes, 0)));
+        memcpy(bytes, q, sizeof(q));
+        CHECK(SUCCEEDED(kept->Unlock()));
+        states.SetStreamSource(0, kept, 0, sizeof(Screen));
+        states.Clear(D3DCLEAR_TARGET, 0xff000000, 1.0f, 0);
+        CHECK(SUCCEEDED(states.DrawPrimitive(D3DPT_TRIANGLEFAN, 0, 2)));
+        CHECK_PIXEL(32, 32, 0xff0000);
+        pooled->Resource();
+        states.SetStreamSource(0, NULL, 0, 0);
+        pooled->Release();
+        pooled = NULL;
+        CD3D11Buffer::ClearGpuPool();
+        states.SetStreamSource(0, kept, 0, sizeof(Screen));
+        states.Clear(D3DCLEAR_TARGET, 0xff000000, 1.0f, 0);
+        CHECK(SUCCEEDED(states.DrawPrimitive(D3DPT_TRIANGLEFAN, 0, 2)));
+        CHECK_PIXEL(32, 32, 0xff0000);
+        states.SetStreamSource(0, NULL, 0, 0);
+    }
+    if (kept)
+        kept->Release();
+    if (pooled)
+        pooled->Release();
+}
+
 // A full-target quad of one colour, or of texture 0.
 static void Fill(CD3D11StateMgr& states, DWORD color, bool textured)
 {
@@ -1211,6 +1377,8 @@ int main()
     // A static buffer: created on first bind, uploaded range on a later Unlock, recycled storage.
     CheckStaticUpdates(states);
     CheckStaticPoolReuse();
+    CheckStaticPartialUpload(states);
+    CheckGpuBufferReuse(states);
 
     // An empty texture: zero upload deferred to first use, single upload when filled first.
     CheckEmptyTexture(states);

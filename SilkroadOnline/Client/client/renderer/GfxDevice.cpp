@@ -1,5 +1,6 @@
 #include "GfxDevice.h"
 #include "CD3D11Backend.h"
+#include "CD3D11Buffer.h"
 #include <d3d10.h>          // ID3D10Multithread
 
 CD3D11StateMgr g_gfxStates;
@@ -79,6 +80,7 @@ namespace gfx
     void DestroyDevice()
     {
         CD3D11Texture::ClearSharedCache();
+        CD3D11Buffer::ClearGpuPool();
         ReleaseTargets();
         g_gfxStates.Shutdown();
         s_backend.Shutdown();

@@ -2,6 +2,7 @@
 #include <d3d9.h>           // D3DUSAGE_DYNAMIC, D3DLOCK_DISCARD
 #include <stdlib.h>
 #include <string.h>         // memset, memcpy
+#include <map>
 
 namespace
 {
@@ -71,17 +72,230 @@ void FreeStaticBytes(BYTE* bytes, UINT length)
     if (!cached)
         free(bytes);
 }
+
+// Released static D3D11 buffers are recycled by (immediate context, bind flags, length). Geometry
+// loads create the same small buffers repeatedly while regions change, and uploading into an
+// existing buffer with UpdateSubresource is much cheaper than another CreateBuffer.
+const UINT kGpuPoolMaxBytes = 32 * 1024 * 1024;
+const UINT kGpuPoolMaxLength = 64 * 1024;
+
+struct GpuPoolKey
+{
+    ID3D11DeviceContext* context;
+    UINT bindFlags;
+    UINT length;
+};
+
+struct GpuPoolKeyLess
+{
+    bool operator()(const GpuPoolKey& a, const GpuPoolKey& b) const
+    {
+        if (a.context != b.context)
+            return a.context < b.context;
+        if (a.bindFlags != b.bindFlags)
+            return a.bindFlags < b.bindFlags;
+        return a.length < b.length;
+    }
+};
+
+struct GpuPoolEntry
+{
+    GpuPoolKey key;
+    ID3D11Buffer* buffer;
+    GpuPoolEntry* keyPrev;
+    GpuPoolEntry* keyNext;
+    GpuPoolEntry* lruPrev;
+    GpuPoolEntry* lruNext;
+};
+
+typedef std::map<GpuPoolKey, GpuPoolEntry*, GpuPoolKeyLess> GpuPoolMap;
+
+class CGpuBufferPool
+{
+public:
+    CGpuBufferPool() : m_bytes(0), m_lruHead(NULL), m_lruTail(NULL)
+    {
+        InitializeCriticalSection(&m_cs);
+    }
+
+    bool Take(const GpuPoolKey& key, ID3D11Buffer** out)
+    {
+        EnterCriticalSection(&m_cs);
+        GpuPoolMap::iterator it = m_heads.find(key);
+        if (it == m_heads.end())
+        {
+            LeaveCriticalSection(&m_cs);
+            return false;
+        }
+        GpuPoolEntry* entry = it->second;
+        if (entry->keyNext)
+        {
+            entry->keyNext->keyPrev = NULL;
+            it->second = entry->keyNext;
+        }
+        else
+            m_heads.erase(it);
+        UnlinkLru(entry);
+        m_bytes -= entry->key.length;
+        LeaveCriticalSection(&m_cs);
+        *out = entry->buffer;
+        free(entry);
+        return true;
+    }
+
+    void Put(const GpuPoolKey& key, ID3D11Buffer* buffer)
+    {
+        if (!buffer)
+            return;
+        if (!key.context || !key.length || key.length > kGpuPoolMaxLength ||
+            key.length > kGpuPoolMaxBytes)
+        {
+            buffer->Release();
+            return;
+        }
+        GpuPoolEntry* entry = static_cast<GpuPoolEntry*>(malloc(sizeof(GpuPoolEntry)));
+        if (!entry)
+        {
+            buffer->Release();
+            return;
+        }
+        entry->key = key;
+        entry->buffer = buffer;
+        entry->keyPrev = entry->keyNext = NULL;
+        entry->lruPrev = entry->lruNext = NULL;
+
+        GpuPoolEntry* evicted = NULL;
+        EnterCriticalSection(&m_cs);
+        while (m_lruTail && m_bytes + key.length > kGpuPoolMaxBytes)
+        {
+            GpuPoolEntry* victim = m_lruTail;
+            GpuPoolMap::iterator vit = m_heads.find(victim->key);
+            if (victim->keyPrev)
+                victim->keyPrev->keyNext = victim->keyNext;
+            else if (vit != m_heads.end())
+            {
+                if (victim->keyNext)
+                    vit->second = victim->keyNext;
+                else
+                    m_heads.erase(vit);
+            }
+            if (victim->keyNext)
+                victim->keyNext->keyPrev = victim->keyPrev;
+            UnlinkLru(victim);
+            m_bytes -= victim->key.length;
+            victim->lruNext = evicted;
+            evicted = victim;
+        }
+        GpuPoolMap::iterator it = m_heads.find(key);
+        if (it != m_heads.end())
+        {
+            GpuPoolEntry* head = it->second;
+            head->keyPrev = entry;
+            entry->keyNext = head;
+            it->second = entry;
+        }
+        else
+            m_heads[key] = entry;
+        PushLruFront(entry);
+        m_bytes += key.length;
+        LeaveCriticalSection(&m_cs);
+
+        while (evicted)
+        {
+            GpuPoolEntry* next = evicted->lruNext;
+            evicted->buffer->Release();
+            free(evicted);
+            evicted = next;
+        }
+    }
+
+    void Clear()
+    {
+        EnterCriticalSection(&m_cs);
+        GpuPoolMap old;
+        old.swap(m_heads);
+        GpuPoolEntry* entry = m_lruHead;
+        m_lruHead = m_lruTail = NULL;
+        m_bytes = 0;
+        LeaveCriticalSection(&m_cs);
+        while (entry)
+        {
+            GpuPoolEntry* next = entry->lruNext;
+            entry->buffer->Release();
+            free(entry);
+            entry = next;
+        }
+    }
+
+private:
+    void PushLruFront(GpuPoolEntry* entry)
+    {
+        entry->lruPrev = NULL;
+        entry->lruNext = m_lruHead;
+        if (m_lruHead)
+            m_lruHead->lruPrev = entry;
+        else
+            m_lruTail = entry;
+        m_lruHead = entry;
+    }
+
+    void UnlinkLru(GpuPoolEntry* entry)
+    {
+        if (entry->lruPrev)
+            entry->lruPrev->lruNext = entry->lruNext;
+        else
+            m_lruHead = entry->lruNext;
+        if (entry->lruNext)
+            entry->lruNext->lruPrev = entry->lruPrev;
+        else
+            m_lruTail = entry->lruPrev;
+        entry->lruPrev = entry->lruNext = NULL;
+    }
+
+    CRITICAL_SECTION m_cs;
+    GpuPoolMap m_heads;
+    UINT m_bytes;
+    GpuPoolEntry* m_lruHead;
+    GpuPoolEntry* m_lruTail;
+};
+
+CGpuBufferPool& GpuBufferPool()
+{
+    static CGpuBufferPool* s_pool = new CGpuBufferPool();
+    return *s_pool;
+}
+
+ID3D11Buffer* TakeGpuBuffer(ID3D11DeviceContext* context, UINT bindFlags, UINT length)
+{
+    ID3D11Buffer* buffer = NULL;
+    const GpuPoolKey key = { context, bindFlags, length };
+    GpuBufferPool().Take(key, &buffer);
+    return buffer;
+}
+
+void RecycleGpuBuffer(ID3D11DeviceContext* context, UINT bindFlags, UINT length,
+                      ID3D11Buffer* buffer)
+{
+    const GpuPoolKey key = { context, bindFlags, length };
+    GpuBufferPool().Put(key, buffer);
+}
 }
 
 CD3D11Buffer::CD3D11Buffer()
-    : m_context(NULL), m_buffer(NULL), m_bytes(NULL), m_length(0), m_bindFlags(0), m_lockedOffset(0),
+    : m_context(NULL), m_buffer(NULL), m_bytes(NULL), m_length(0), m_bindFlags(0),
       m_lockedSize(0), m_format(D3DFMT_UNKNOWN), m_discarded(false), m_zeroFilled(false), m_fullLock(false)
 {
 }
 
 CD3D11Buffer::~CD3D11Buffer()
 {
-    if (m_buffer) m_buffer->Release();
+    if (m_buffer)
+    {
+        if (m_bytes)
+            RecycleGpuBuffer(m_context, m_bindFlags, m_length, m_buffer);
+        else
+            m_buffer->Release();
+    }
     if (m_context) m_context->Release();
     if (m_bytes)
         FreeStaticBytes(m_bytes, m_length);
@@ -124,8 +338,9 @@ CD3D11Buffer* CD3D11Buffer::Create(ID3D11Device* device, UINT length, DWORD usag
     return result;
 }
 
-// The static buffer is created here, the first time it is bound, with the system-memory copy as its
-// initial contents. Until then nothing can observe it: the resource handle never left this class.
+// The static GPU buffer is created or taken from the recycle pool here, the first time it is bound,
+// with the system-memory copy as its contents. Until then nothing can observe it: the resource
+// handle never left this class.
 ID3D11Buffer* CD3D11Buffer::Realize() const
 {
     if (!m_buffer && m_bytes && m_context)
@@ -136,18 +351,27 @@ ID3D11Buffer* CD3D11Buffer::Realize() const
             memset(m_bytes, 0, m_length);
             m_zeroFilled = true;
         }
-        D3D11_BUFFER_DESC desc = {};
-        desc.ByteWidth = m_length;
-        desc.Usage = D3D11_USAGE_DEFAULT;
-        desc.BindFlags = m_bindFlags;
-        const D3D11_SUBRESOURCE_DATA data = { m_bytes, 0, 0 };
-        ID3D11Device* device = NULL;
-        m_context->GetDevice(&device);
-        if (device)
+        ID3D11Buffer* buffer = TakeGpuBuffer(m_context, m_bindFlags, m_length);
+        if (buffer)
         {
-            if (FAILED(device->CreateBuffer(&desc, &data, &m_buffer)))
-                m_buffer = NULL;
-            device->Release();
+            m_context->UpdateSubresource(buffer, 0, NULL, m_bytes, 0, 0);
+            m_buffer = buffer;
+        }
+        else
+        {
+            D3D11_BUFFER_DESC desc = {};
+            desc.ByteWidth = m_length;
+            desc.Usage = D3D11_USAGE_DEFAULT;
+            desc.BindFlags = m_bindFlags;
+            const D3D11_SUBRESOURCE_DATA data = { m_bytes, 0, 0 };
+            ID3D11Device* device = NULL;
+            m_context->GetDevice(&device);
+            if (device)
+            {
+                if (FAILED(device->CreateBuffer(&desc, &data, &m_buffer)))
+                    m_buffer = NULL;
+                device->Release();
+            }
         }
     }
     return m_buffer;
@@ -169,6 +393,11 @@ CD3D11Buffer* CD3D11Buffer::CreateIndexBuffer(ID3D11Device* device, UINT length,
 void CD3D11Buffer::Release()
 {
     delete this;
+}
+
+void CD3D11Buffer::ClearGpuPool()
+{
+    GpuBufferPool().Clear();
 }
 
 ID3D11Buffer* CD3D11Buffer::Resource() const
@@ -211,7 +440,6 @@ HRESULT CD3D11Buffer::Lock(UINT offset, UINT size, void** data, DWORD flags)
         m_discarded = true;
         *data = static_cast<BYTE*>(mapped.pData) + offset;
     }
-    m_lockedOffset = offset;
     m_lockedSize = size;
     return S_OK;
 }
@@ -225,8 +453,9 @@ HRESULT CD3D11Buffer::Unlock()
         // Not realized yet: the first bind creates the buffer from the current copy.
         if (m_buffer)
         {
-            const D3D11_BOX box = { m_lockedOffset, 0, 0, m_lockedOffset + m_lockedSize, 1, 1 };
-            m_context->UpdateSubresource(m_buffer, 0, &box, m_bytes + m_lockedOffset, 0, 0);
+            // The system-memory copy is always complete, and a full-buffer upload is faster than a
+            // boxed partial UpdateSubresource on the tested driver.
+            m_context->UpdateSubresource(m_buffer, 0, NULL, m_bytes, 0, 0);
         }
     }
     else

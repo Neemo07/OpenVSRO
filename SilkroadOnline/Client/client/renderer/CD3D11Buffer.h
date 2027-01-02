@@ -8,13 +8,15 @@
 // D3DUSAGE_DYNAMIC buffers are mapped directly (D3DLOCK_DISCARD discards, any other lock must not
 // overwrite what a queued draw reads, as the client's rings do not). The others keep a copy in system
 // memory, so a lock sees the old bytes; the D3D11 buffer is created on the first bind from that copy,
-// and later locks upload their range on Unlock. Released copies are recycled for later static buffers.
+// and later locks upload the updated copy on Unlock. Released system-memory copies and small D3D11
+// buffers are recycled for later static buffers.
 class CD3D11Buffer
 {
 public:
     static CD3D11Buffer* CreateVertexBuffer(ID3D11Device* device, UINT length, DWORD usage);
     static CD3D11Buffer* CreateIndexBuffer(ID3D11Device* device, UINT length, DWORD usage, D3DFORMAT format);
     void Release();
+    static void ClearGpuPool();                        // release pooled GPU buffers on device shutdown
 
     // size 0 with offset 0 locks the whole buffer.
     HRESULT Lock(UINT offset, UINT size, void** data, DWORD flags);
@@ -39,7 +41,6 @@ private:
     BYTE* m_bytes;              // NULL for dynamic buffers
     UINT m_length;
     UINT m_bindFlags;
-    UINT m_lockedOffset;
     UINT m_lockedSize;          // 0 = not locked
     D3DFORMAT m_format;
     bool m_discarded;           // a dynamic buffer has been mapped once
