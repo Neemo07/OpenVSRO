@@ -1907,6 +1907,36 @@ throughout.
     renderer-test rebuilds passed `D3D11RendererTest`, `D3D11StateTest`,
     `D3D11EffectsTest` (26/26) and `DDJPayloadCacheTest`; no production
     source changed.
+- **Loader/render thread-safety audit (2027-01-02, read-only):** full map
+  and scoped plan in `docs/D3D11_THREAD_SAFETY_AUDIT.md`. Threads: main,
+  texture loading worker (`CTextureLoadingManager.cpp:35`), FTP download
+  worker (`AsyncTextureList.cpp:147`), music thread (no renderer state).
+  Confirmed gaps: (1) worker DDJ cache-miss path calls
+  `CreateTextureFromDDJStream` through the global 4 MiB
+  `g_pDDJScratchBuffer` (`CTextureLoadingManager.cpp:456, 468`,
+  `DDJTexture.cpp:37-64`), racing main sync DDJ loads (`SBlockCache.cpp:387`,
+  `SWorld.cpp:232, 6566`, `CGame.cpp:797, 804`, `CNIFWorldMap.cpp:3287`,
+  `EFGlobal.cpp:58`); (2) `CGame::Shutdown` releases loader packs
+  (`CGame.cpp:446-459`) and engine/device (`:480-481`) before
+  `~CTextureLoadingManager` joins the worker, with no device epoch or
+  in-flight pinning; (3) `CTextureRuntime::SetLoadedTexture`/`ResetTexture`
+  publish/reset interleavings can leak textures or leave `TEX_READY` with
+  no texture, and `ClearQueuedTextures` leaves dropped loads stuck in
+  `TEX_LOADING` (`CGame.cpp:587, 648`); (4) `CD3D11Texture::SetLOD`/`View`/
+  `Lock`/`Unlock` mutate per-texture fields without locks, safe only by
+  strict pre-publish ownership; (5) FTP thread is never joined and reads
+  `g_RStateMgr.m_pDevice` unpinned; (6) async scene textures are blocked by
+  `CPrimTexture` metadata not refreshed (`CPrimTexture.cpp:86-109`),
+  `CRTGeometry::BuildRuntimeGeometry` latching `pTexture` once
+  (`CRTGeometry.cpp:256-261`), and undefined null-texture fallback.
+  Containers in this rebuild use MSVC `std::allocator` (CRT heap;
+  `allocator_nonthread.h:17`, `targets.py:746`), so per-thread container
+  allocation is safe; `CTextureCache`, `g_gfxStates`, `ResourceMgr` pools,
+  `CAllocPool`/`CMemPool`, `SWorld`/`SBlockCache` state must stay on main.
+  Scoped plan M1-M6: worker-owned DDJ scratch → shutdown/join before pack or
+  device release → runtime state machine/cancellation → device epoch →
+  scene texture readiness contract → incremental async enablement. Zero
+  production edits in this audit.
 - **Superseded Phase 2 targets (round-19/25 measurements, kept for
   history; see the 2027-01-02 refresh above):** route DDS path
   round-19 split was `CreateFromDDS` 639.64 ms / 2,447 calls (create
