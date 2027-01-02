@@ -1937,6 +1937,48 @@ throughout.
   device release → runtime state machine/cancellation → device epoch →
   scene texture readiness contract → incremental async enablement. Zero
   production edits in this audit.
+- **Optimization (dx11 shared main-thread GPU textures):**
+  `CD3D11Texture::CreateFromDDS` takes an optional
+  `CD3D11TextureShareKey` (`IFileManager*` owner, archive path, DDJ offset)
+  and returns a cache hit when the same record is loaded again. The
+  main-thread `LoadJmxDdjTextureFromFileSystem` payload-cache-hit and
+  stream paths pass a key; `CreateTextureFromDDJStream` and the worker
+  `CTextureLoadingManager` path stay uncached (thread-safety audit
+  M1-M5). The process-lifetime cache has a 128 MiB committed budget and
+  128 KiB maximum entry, a transparent `std::map` key comparison (no
+  temporary string per lookup), an intrusive LRU list, and one critical
+  section. Keys include the `ID3D11Device*`, owner, path, offset and
+  `fullMipChain`/`allowGpuMips` flags. Wrappers keep per-wrapper SRVs so
+  `SetLOD` stays independent; `Lock`/`Unlock` copies to a private texture
+  (`DetachShared`) before writing; `GfxDevice::DestroyDevice` clears the
+  cache. A 64 MiB / 256 KiB prototype thrashed (712 hits, 6,151 evictions,
+  ~55 ms unaccounted overhead); the 128 MiB / 128 KiB policy simulated a
+  110.8-112.6 MiB route working set with zero evictions.
+- **Shared-texture profiling (interleaved fixed routes, temporary
+  dx11-only instrumentation, removed before commit):** baseline `a1`
+  1,494.5 ms / `a2` 1,413.2 ms vs candidate `c2` 1,216.3 ms / `c3`
+  1,229.3 ms (one truncated call line skipped); mean 1,453.9 -> 1,222.8 ms
+  (~231 ms, ~15.9%). Candidate hits 1,766 / 1,782 in 5.7 / 5.5 ms,
+  cutting `CreateFromDDS` DIRECT calls from 6,992 / 6,990 to 5,666 /
+  5,667 and GPU_MIP from 1,776 to 1,332; worker paths unchanged (81
+  DIRECT, 15-19 CPU_CHAIN). Gross simulated repeat-hit savings ~253 ms
+  minus ~28 ms cache overhead (candidate unaccounted ~28 ms vs baseline
+  ~2 ms).
+- **Shared-texture tests and clean routes:** `D3D11StateTest`
+  `CheckSharedTextures` covers shared identity, distinct path/offset/
+  flags, copy-on-write detach in both directions, cache clear with live
+  wrappers, over-cap non-sharing and per-wrapper `SetLOD`; a temporary
+  standalone eviction harness (2,048 x 64 KiB entries + 1, LRU touch)
+  passed. Standalone `D3D11StateTest`, `D3D11RendererTest`,
+  `D3D11EffectsTest` (26/26) and `DDJPayloadCacheTest` passed. Clean dx11
+  build `2B3255C8...` (DLL `8D122CA2...`) route `texfin2_11` visited all
+  stops with 13 final captures gold 707 (retries on constantinople_pos
+  and samarkand_pos) and no new dump or `dx11_shader_errors.log`; clean
+  dx9 build `CA08414A...` (DLL `78E71287...`) route `texfin2_9` completed
+  the same stops with all 13 gold 707 and no retries. Installed client
+  restored and verified `DF286212...` / `1097CE40...`; DB restored to
+  baseline and temporary backup tables dropped. `git diff --check` and
+  `check_reinvention.py` clean.
 - **Superseded Phase 2 targets (round-19/25 measurements, kept for
   history; see the 2027-01-02 refresh above):** route DDS path
   round-19 split was `CreateFromDDS` 639.64 ms / 2,447 calls (create
